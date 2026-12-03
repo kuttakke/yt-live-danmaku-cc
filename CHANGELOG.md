@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-03
+
 ### Added
 - Muted authors management UI in Settings (view, remove individual muted authors, or clear all).
 - Two-step confirmation on the "Reset to Defaults" button to prevent accidental resets.
