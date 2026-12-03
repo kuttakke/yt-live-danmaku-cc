@@ -12,8 +12,8 @@ export default defineConfig({
 		default_locale: 'en',
 		name: '__MSG_extName__',
 		description: '__MSG_extDescription__',
-		permissions: ['storage', 'scripting'],
-		host_permissions: ['https://www.youtube.com/*', 'https://m.youtube.com/*'],
+		permissions: ['storage'],
+		host_permissions: ['https://www.youtube.com/*'],
 		icons: {
 			16: 'icon/icon-16.png',
 			32: 'icon/icon-32.png',
@@ -26,6 +26,9 @@ export default defineConfig({
 						gecko: {
 							id: 'yt-live-danmaku-cc@local',
 							strict_min_version: '128.0',
+							data_collection_permissions: {
+								required: ['none'],
+							},
 						},
 					},
 				}
