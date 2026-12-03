@@ -139,4 +139,22 @@ describe('CssDanmakuEngine', () => {
 		expect(engine.count).toBe(0);
 		expect(firstEl.removed).toBe(true);
 	});
+
+	it('resyncs active animations after stage resize', () => {
+		let now = 1000;
+		const container = createMockElement('div');
+		const engine = new CssDanmakuEngine(structuredClone(DEFAULT_CONFIG), {
+			container: container as unknown as HTMLDivElement,
+			now: () => now,
+		});
+		engine.resize(1000, 500);
+		engine.add(makeTextMsg('r1', 'resize test'));
+		const el = container.children[0] as MockElement;
+		const animBefore = el.lastAnimation;
+
+		now = 3000;
+		engine.resize(1920, 1080);
+		expect(el.lastAnimation).not.toBe(animBefore);
+		expect(animBefore?.cancelled).toBe(true);
+	});
 });

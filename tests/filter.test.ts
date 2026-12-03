@@ -35,4 +35,29 @@ describe('MessageFilter', () => {
 		});
 		expect(f.apply(msg('very bad word'))?.plainText).toBe('very [x] word');
 	});
+
+	it('preserves unmuted emojis in plainText and skips empty-matching regexes', () => {
+		const f = new MessageFilter({
+			...DEFAULT_CONFIG.filter,
+			mutedMode: 'word',
+			replacement: '***',
+			useRegexp: true,
+			mutedWords: ['.*', 'bad'],
+		});
+		const emojiMsg: DanmakuMessage = {
+			id: '2',
+			kind: 'text',
+			role: 'normal',
+			authorId: 'UC_A',
+			authorName: 'A',
+			runs: [
+				{ kind: 'text', text: 'very bad ' },
+				{ kind: 'emoji', src: 'https://example.com/e.png', alt: 'smile', shortcut: ':smile:' },
+			],
+			plainText: 'very bad :smile:',
+		};
+		const out = f.apply(emojiMsg);
+		expect(out).not.toBeNull();
+		expect(out?.plainText).toBe('very *** :smile:');
+	});
 });

@@ -3,7 +3,7 @@ import type { DanmakuMessage, MessageRun } from '../types/danmaku';
 
 export class MessageFilter {
 	#regexList: RegExp[] = [];
-	#plainSet = new Set<string>();
+	#plainLowerSet = new Set<string>();
 	#authorSet = new Set<string>();
 	#config: FilterConfig;
 
@@ -15,13 +15,17 @@ export class MessageFilter {
 	updateConfig(config: FilterConfig): void {
 		this.#config = config;
 		this.#authorSet = new Set(config.mutedAuthors.map((a) => a.trim()).filter(Boolean));
-		this.#plainSet = new Set(config.mutedWords.map((w) => w.trim()).filter(Boolean));
+		const rawWords = config.mutedWords.map((w) => w.trim()).filter(Boolean);
+		this.#plainLowerSet = new Set(rawWords.map((w) => w.toLowerCase()));
 		this.#regexList = [];
-		for (const raw of this.#plainSet) {
+		for (const raw of new Set(rawWords)) {
 			try {
 				const pattern = config.useRegexp
 					? new RegExp(raw, 'giu')
 					: new RegExp(raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
+				// Skip patterns that match empty string to avoid corrupting every character boundary.
+				if (config.useRegexp && pattern.test('')) continue;
+				pattern.lastIndex = 0;
 				this.#regexList.push(pattern);
 			} catch {
 				// Skip invalid user regular expressions gracefully.
@@ -38,7 +42,7 @@ export class MessageFilter {
 			return null;
 		}
 		const mode = this.#config.mutedMode;
-		if (mode === 'off' || this.#regexList.length === 0) {
+		if (mode === 'off' || (this.#regexList.length === 0 && this.#plainLowerSet.size === 0)) {
 			return msg;
 		}
 
@@ -49,9 +53,12 @@ export class MessageFilter {
 
 		for (const run of msg.runs) {
 			if (run.kind === 'emoji') {
-				const matched = this.#plainSet.has(run.shortcut) || this.#plainSet.has(run.alt);
+				const matched =
+					this.#plainLowerSet.has(run.shortcut.toLowerCase()) ||
+					this.#plainLowerSet.has(run.alt.toLowerCase());
 				if (!matched) {
 					filteredRuns.push(run);
+					plainParts.push(run.shortcut || run.alt);
 					continue;
 				}
 				if (mode === 'hide') return null;

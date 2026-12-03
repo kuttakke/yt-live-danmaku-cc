@@ -1,5 +1,14 @@
 import type { DanmakuConfig } from '../types/config';
 import type { DanmakuMessage, MessageRun } from '../types/danmaku';
+import {
+	buildDisplayRuns,
+	buildFont,
+	getItemX as computeItemX,
+	computeLaneCount,
+	hexToRgba,
+	measureMessage,
+	pickLane,
+} from './engineCommon';
 import type { DanmakuEngine, DanmakuItemHandle, EngineStats } from './engineTypes';
 import { LRUCache } from './lruCache';
 
@@ -36,7 +45,6 @@ export interface CanvasEngineOptions {
 }
 
 const IMAGE_CACHE_CAPACITY = 512;
-const RECT_TOLERANCE = 0.01;
 
 function defaultSurfaceFactory(width: number, height: number): DrawingSurface {
 	const w = Math.max(1, Math.ceil(width));
@@ -52,28 +60,6 @@ function defaultSurfaceFactory(width: number, height: number): DrawingSurface {
 
 function get2dContext(surface: DrawingSurface): DrawingContext2D | null {
 	return surface.getContext('2d') as DrawingContext2D | null;
-}
-
-function hexToRgba(hex: string, alpha: number): string {
-	const clean = hex.replace('#', '');
-	const num = Number.parseInt(clean, 16);
-	if (Number.isNaN(num)) return `rgba(30, 41, 59, ${alpha})`;
-	const r = (num >> 16) & 255;
-	const g = (num >> 8) & 255;
-	const b = num & 255;
-	return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
-function buildFont(
-	weight: number,
-	size: number,
-	family: string,
-	bold?: boolean,
-	italic?: boolean,
-): string {
-	const style = italic ? 'italic ' : '';
-	const w = bold ? Math.max(700, weight) : weight;
-	return `${style}${w} ${size}px ${family}`;
 }
 
 function drawRoundedRect(
@@ -112,7 +98,7 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 	#itemsById = new Map<string, ActiveDanmaku>();
 	#lanes: Set<ActiveDanmaku>[] = [];
 	#imageCache = new LRUCache<string, HTMLImageElement>(IMAGE_CACHE_CAPACITY);
-	#imagePending = new Set<string>();
+	#imagePending = new Map<string, Set<ActiveDanmaku>>();
 
 	#width = 0;
 	#height = 0;
@@ -182,6 +168,9 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 			this.#ctx?.setTransform(nextDpr, 0, 0, nextDpr, 0, 0);
 		}
 		this.#recomputeLanes();
+		if (this.#paused && this.#items.length > 0) {
+			this.renderFrame(this.#pauseStartedAt);
+		}
 	}
 
 	has(id: string): boolean {
@@ -208,6 +197,7 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 					...existing.message,
 					mergeCount: (existing.message.mergeCount ?? 1) + 1,
 				};
+				this.#updateItemDimensions(existing);
 				this.#rasterize(existing);
 				return true;
 			}
@@ -222,6 +212,7 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 		const item = this.#itemsById.get(id);
 		if (!item) return false;
 		item.message = nextMessage;
+		this.#updateItemDimensions(item);
 		this.#rasterize(item);
 		return true;
 	}
@@ -237,11 +228,8 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 		const padX = Math.ceil(appearance.strokeWidth + appearance.strokeBlur + 3);
 		const padY = Math.ceil(appearance.strokeWidth + appearance.strokeBlur + 3);
 
-		const dims = this.#measureMessage(msg);
-		const maxW = Math.max(
-			appearance.fontSize * 4,
-			(this.#width * appearance.maxWidthPercent) / 100,
-		);
+		const dims = measureMessage(this.#getMeasureCtx(), this.#config, msg);
+		const maxW = this.#getMaxWidth();
 		const itemWidth = Math.min(dims.width, maxW);
 		const itemHeight = dims.height;
 
@@ -252,7 +240,12 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 		const speed = (this.#width + itemWidth) / duration;
 		const usableHeight = (this.#height * Math.max(25, Math.min(100, motion.areaPercent))) / 100;
 
-		const placement = this.#pickLane({
+		const placement = pickLane({
+			lanes: this.#lanes,
+			config: this.#config,
+			stageWidth: this.#width,
+			enginePaused: this.#paused,
+			pauseStartedAt: this.#pauseStartedAt,
 			width: itemWidth,
 			height: itemHeight,
 			lineHeight,
@@ -378,10 +371,7 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 	}
 
 	getItemX(item: ActiveDanmaku, now: number): number {
-		const effectiveNow = item.paused ? item.pausedAt : this.#paused ? this.#pauseStartedAt : now;
-		const elapsed = Math.max(0, effectiveNow - item.createdAt);
-		const travel = item.speed * elapsed;
-		return item.reversed ? -item.width + travel : this.#width - travel;
+		return computeItemX(item, this.#width, this.#paused, this.#pauseStartedAt, now);
 	}
 
 	renderFrame(now = this.#now()): void {
@@ -435,16 +425,18 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 		}
 	}
 
+	#getMaxWidth(): number {
+		const { fontSize, maxWidthPercent } = this.#config.appearance;
+		return Math.max(fontSize * 4, (this.#width * maxWidthPercent) / 100);
+	}
+
+	#updateItemDimensions(item: ActiveDanmaku): void {
+		const dims = measureMessage(this.#getMeasureCtx(), this.#config, item.message);
+		item.width = Math.min(dims.width, this.#getMaxWidth());
+	}
+
 	#recomputeLanes(): void {
-		const { appearance, motion } = this.#config;
-		const lineHeight = appearance.fontSize * appearance.lineHeight;
-		const usableHeight = (this.#height * Math.max(25, Math.min(100, motion.areaPercent))) / 100;
-		const computedCount =
-			motion.maxLines > 0
-				? motion.maxLines
-				: usableHeight > 0
-					? Math.max(1, Math.floor(usableHeight / lineHeight))
-					: 12;
+		const computedCount = computeLaneCount(this.#config, this.#height);
 		const prev = this.#lanes.length;
 		this.#lanes.length = computedCount;
 		for (let i = prev; i < computedCount; i++) {
@@ -460,86 +452,30 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 		return this.#measureCtx;
 	}
 
-	#measureRunsWidth(runs: MessageRun[], fontSize: number): number {
-		const mctx = this.#getMeasureCtx();
-		const { fontWeight, fontFamily } = this.#config.appearance;
-		let total = 0;
-		for (const run of runs) {
-			if (run.kind === 'emoji') {
-				total += fontSize * 1.1;
-			} else if (mctx) {
-				mctx.font = buildFont(fontWeight, fontSize, fontFamily, run.bold, run.italic);
-				total += mctx.measureText(run.text).width;
-			} else {
-				total += run.text.length * fontSize * 0.6;
-			}
-		}
-		return Math.ceil(total);
-	}
-
-	#buildDisplayRuns(msg: DanmakuMessage): MessageRun[] {
-		const runs: MessageRun[] = [];
-		if (msg.kind === 'text' && this.#config.visibility.showAuthorName && msg.authorName) {
-			runs.push({ kind: 'text', text: `${msg.authorName}: `, bold: true });
-		}
-		if (msg.translatedFrom && this.#config.translation.prefixLang) {
-			runs.push({ kind: 'text', text: `[${msg.translatedFrom}] ` });
-		}
-		runs.push(...msg.runs);
-		if (msg.originalText && this.#config.translation.showOriginal) {
-			runs.push({ kind: 'text', text: ` (${msg.originalText})` });
-		}
-		if (msg.mergeCount && msg.mergeCount > 1) {
-			runs.push({ kind: 'text', text: ` ×${msg.mergeCount}`, bold: true });
-		}
-		return runs;
-	}
-
-	#measureMessage(msg: DanmakuMessage): { width: number; height: number } {
-		const { fontSize, lineHeight } = this.#config.appearance;
-		const rowH = fontSize * lineHeight;
-		if (msg.kind === 'text') {
-			const runs = this.#buildDisplayRuns(msg);
-			return {
-				width: Math.max(fontSize, this.#measureRunsWidth(runs, fontSize)),
-				height: rowH,
-			};
-		}
-
-		// Card layout (SuperChat / SuperSticker / Membership / Gift / Poll)
-		const headerFontSize = Math.round(fontSize * 0.78);
-		const bodyFontSize = Math.round(fontSize * 0.92);
-		const headerText = [msg.authorName, msg.badgeText].filter(Boolean).join('  ');
-		const headerW =
-			this.#measureRunsWidth([{ kind: 'text', text: headerText, bold: true }], headerFontSize) + 24;
-		const bodyW =
-			msg.kind === 'paid_sticker'
-				? fontSize * 2.4 + 24
-				: this.#measureRunsWidth(msg.runs, bodyFontSize) + 24;
-		const hasBody = msg.kind === 'paid_sticker' || msg.runs.length > 0;
-		const headerH = Math.ceil(headerFontSize * 1.65);
-		const bodyH = !hasBody
-			? 0
-			: msg.kind === 'paid_sticker'
-				? Math.ceil(fontSize * 2.4 + 12)
-				: Math.ceil(bodyFontSize * 1.55);
-		return {
-			width: Math.max(140, headerW, bodyW),
-			height: headerH + bodyH,
-		};
-	}
-
 	#ensureImageLoaded(src: string, item: ActiveDanmaku): void {
-		if (this.#imageCache.has(src) || this.#imagePending.has(src)) return;
+		if (this.#imageCache.has(src)) return;
+		const waiters = this.#imagePending.get(src);
+		if (waiters) {
+			waiters.add(item);
+			return;
+		}
 		if (typeof Image === 'undefined') return;
-		this.#imagePending.add(src);
+		const set = new Set<ActiveDanmaku>([item]);
+		this.#imagePending.set(src, set);
 		const img = new Image();
 		img.crossOrigin = 'anonymous';
 		img.onload = () => {
+			const pendingItems = this.#imagePending.get(src);
 			this.#imagePending.delete(src);
 			this.#imageCache.set(src, img);
-			if (this.#itemsById.has(item.message.id)) {
-				this.#rasterize(item);
+			if (!pendingItems) return;
+			for (const target of pendingItems) {
+				if (this.#itemsById.has(target.message.id)) {
+					this.#rasterize(target);
+				}
+			}
+			if (this.#paused && this.#items.length > 0) {
+				this.renderFrame(this.#pauseStartedAt);
 			}
 		};
 		img.onerror = () => {
@@ -611,7 +547,7 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 
 		if (msg.kind === 'text') {
 			const color = visibility.colors[msg.role] || '#ffffff';
-			const runs = this.#buildDisplayRuns(msg);
+			const runs = buildDisplayRuns(this.#config, msg);
 			this.#drawRuns(
 				ctx,
 				runs,
@@ -686,163 +622,6 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 
 		ctx.restore();
 		item.bitmap = surface;
-	}
-
-	#pickLane(params: {
-		width: number;
-		height: number;
-		lineHeight: number;
-		usableHeight: number;
-		duration: number;
-		speed: number;
-		now: number;
-	}): { y: number; lineStart: number; lineEnd: number; opacity: number; zIndex: number } {
-		const { width, height, lineHeight, usableHeight, duration, speed, now } = params;
-		const { layoutMode, overlap, fromBottom, reverseX } = this.#config.motion;
-
-		const makeCand = (line: number, offset = 0) => {
-			const y = fromBottom
-				? usableHeight - (line + offset + 1) * lineHeight
-				: (line + offset) * lineHeight;
-			const lineStart = Math.max(0, Math.floor(line + offset));
-			const lineEnd = Math.max(
-				lineStart + 1,
-				Math.ceil(line + offset + (height - RECT_TOLERANCE) / lineHeight),
-			);
-			return { y, height, width, speed, duration, lineStart, lineEnd };
-		};
-
-		const isOverflow = (cand: { y: number; height: number }) =>
-			cand.y < -RECT_TOLERANCE || cand.y + cand.height > usableHeight + RECT_TOLERANCE;
-
-		let chosen = makeCand(0);
-		if (this.#lanes.length === 0 || height >= usableHeight) {
-			return {
-				y: chosen.y,
-				lineStart: chosen.lineStart,
-				lineEnd: chosen.lineEnd,
-				opacity: 1,
-				zIndex: 0,
-			};
-		}
-
-		if (layoutMode === 'random') {
-			const remaining = Array.from(this.#lanes.keys());
-			let fallback = chosen;
-			while (remaining.length > 0) {
-				const idx = (remaining.length * Math.random()) | 0;
-				const line = remaining.splice(idx, 1)[0] ?? 0;
-				const cand = makeCand(line);
-				if (isOverflow(cand)) continue;
-				fallback = cand;
-				if (!this.#anyCollides(cand, now, reverseX)) {
-					return {
-						y: cand.y,
-						lineStart: cand.lineStart,
-						lineEnd: cand.lineEnd,
-						opacity: 1,
-						zIndex: 0,
-					};
-				}
-			}
-			return {
-				y: fallback.y,
-				lineStart: fallback.lineStart,
-				lineEnd: fallback.lineEnd,
-				opacity: 1,
-				zIndex: 0,
-			};
-		}
-
-		let line = 0;
-		for (; line < this.#lanes.length; line++) {
-			const cand = makeCand(line);
-			if (isOverflow(cand)) break;
-			if (!this.#anyCollides(cand, now, reverseX)) {
-				return {
-					y: cand.y,
-					lineStart: cand.lineStart,
-					lineEnd: cand.lineEnd,
-					opacity: 1,
-					zIndex: 0,
-				};
-			}
-		}
-
-		const maxLine = Math.max(1, line);
-		let bestLine = 0;
-		for (let i = 1; i < maxLine; i++) {
-			if ((this.#lanes[i]?.size ?? 0) < (this.#lanes[bestLine]?.size ?? 0)) {
-				bestLine = i;
-			}
-		}
-		const dy = overlap === 'stagger' || overlap === 'fade-stagger' ? 0.5 : 0;
-		const fadeFactor = overlap === 'fade' || overlap === 'fade-stagger' ? 0.8 : 1;
-		chosen = makeCand(bestLine, dy);
-
-		const preceding = new Set<ActiveDanmaku>();
-		for (let i = chosen.lineStart; i < Math.min(this.#lanes.length, chosen.lineEnd); i++) {
-			for (const other of this.#lanes[i] ?? []) preceding.add(other);
-		}
-		let collCount = 0;
-		for (const other of preceding) {
-			if (this.#isCollidable(chosen, other, now, reverseX)) collCount++;
-		}
-		const depth = collCount || 1;
-		return {
-			y: chosen.y,
-			lineStart: chosen.lineStart,
-			lineEnd: chosen.lineEnd,
-			opacity: Math.max(0.45, fadeFactor ** depth),
-			zIndex: -depth,
-		};
-	}
-
-	#isCollidable(
-		candidate: { y: number; height: number; width: number; speed: number; duration: number },
-		preceding: ActiveDanmaku,
-		now: number,
-		reversed: boolean,
-	): boolean {
-		const cTop = candidate.y;
-		const cBottom = candidate.y + candidate.height;
-		const pTop = preceding.y;
-		const pBottom = preceding.y + preceding.height;
-		if (cTop >= pBottom - RECT_TOLERANCE || pTop >= cBottom - RECT_TOLERANCE) return false;
-
-		const pLeft = this.getItemX(preceding, now);
-		const pRight = pLeft + preceding.width;
-		const cLeft = reversed ? -candidate.width : this.#width;
-		const cRight = cLeft + candidate.width;
-
-		const posDiff = reversed ? pLeft - cRight : cLeft - pRight;
-		if (posDiff <= 0) return true;
-		const speedDiff = candidate.speed - preceding.speed;
-		if (speedDiff <= 0) return false;
-		const remaining = Math.max(0, preceding.duration - Math.max(0, now - preceding.createdAt));
-		return posDiff < speedDiff * Math.min(remaining, candidate.duration);
-	}
-
-	#anyCollides(
-		candidate: {
-			y: number;
-			height: number;
-			width: number;
-			speed: number;
-			duration: number;
-			lineStart: number;
-			lineEnd: number;
-		},
-		now: number,
-		reversed: boolean,
-	): boolean {
-		const end = Math.min(this.#lanes.length, candidate.lineEnd);
-		for (let i = candidate.lineStart; i < end; i++) {
-			for (const preceding of this.#lanes[i] ?? []) {
-				if (this.#isCollidable(candidate, preceding, now, reversed)) return true;
-			}
-		}
-		return false;
 	}
 
 	#unlinkItem(item: ActiveDanmaku): void {

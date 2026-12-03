@@ -137,4 +137,48 @@ describe('CanvasDanmakuEngine', () => {
 			expect(engine.getItemX(hit, now)).toBeLessThan(xBefore);
 		}
 	});
+
+	it('places multi-line cards inside bounds when fromBottom is enabled and expands width on merge', () => {
+		let now = 1000;
+		const cfg = structuredClone(DEFAULT_CONFIG);
+		cfg.motion.fromBottom = true;
+		const canvas = makeMockCanvas();
+		const engine = new CanvasDanmakuEngine(cfg, {
+			canvas,
+			surfaceFactory: () => makeMockCanvas(),
+			now: () => now,
+		});
+		engine.resize(1000, 500, 1);
+
+		expect(
+			engine.add({
+				id: 'sc-bottom',
+				kind: 'paid_message',
+				role: 'normal',
+				authorId: 'UC_SC',
+				authorName: 'Supporter',
+				runs: [{ kind: 'text', text: 'Bottom card' }],
+				plainText: 'Bottom card',
+				badgeText: '¥100',
+				headerBg: '#1565c0',
+				bodyBg: '#1e88e5',
+			}),
+		).toBe(true);
+		const hitCard = engine.hitTest(1000, 460);
+		expect(hitCard).not.toBeNull();
+		if (hitCard) {
+			expect(hitCard.y).toBeGreaterThanOrEqual(0);
+			expect(hitCard.y + hitCard.height).toBeLessThanOrEqual(500);
+		}
+
+		// Merging a duplicate should expand item width so " ×2" is not clipped
+		engine.clear();
+		engine.add(makeTextMsg('m-merge', 'hi'));
+		const before = engine.hitTest(1000, 490);
+		expect(before).not.toBeNull();
+		const widthBefore = before?.width ?? 0;
+		now = 1100;
+		expect(engine.tryMergeDuplicate(makeTextMsg('m-merge-2', 'hi'))).toBe(true);
+		expect(before?.width ?? 0).toBeGreaterThan(widthBefore);
+	});
 });

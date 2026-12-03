@@ -2,27 +2,30 @@ import { browser } from 'wxt/browser';
 import { setActiveLocale } from '../i18n';
 import { type DanmakuConfig, DEFAULT_CONFIG } from '../types/config';
 
-const STORAGE_KEY = 'yt_canvas_danmaku_config_v1';
+export const STORAGE_KEY = 'yt_canvas_danmaku_config_v1';
 
 type Listener = (config: DanmakuConfig) => void;
 
-function deepMerge<T>(base: T, patch: unknown): T {
+export function deepMerge<T>(base: T, patch: unknown): T {
 	if (!patch || typeof patch !== 'object') return structuredClone(base);
 	const result = structuredClone(base) as Record<string, unknown>;
 	for (const [key, val] of Object.entries(patch as Record<string, unknown>)) {
-		if (!(key in result) || val === undefined) continue;
+		if (!(key in result) || val === undefined || val === null) continue;
 		const baseVal = result[key];
-		if (
-			baseVal &&
-			typeof baseVal === 'object' &&
-			!Array.isArray(baseVal) &&
-			val &&
-			typeof val === 'object' &&
-			!Array.isArray(val)
-		) {
-			result[key] = deepMerge(baseVal, val);
-		} else {
-			result[key] = structuredClone(val);
+		if (Array.isArray(baseVal)) {
+			if (Array.isArray(val)) {
+				result[key] = structuredClone(val);
+			}
+		} else if (baseVal && typeof baseVal === 'object') {
+			if (typeof val === 'object' && !Array.isArray(val)) {
+				result[key] = deepMerge(baseVal, val);
+			}
+		} else if (typeof baseVal === 'number') {
+			if (typeof val === 'number' && Number.isFinite(val)) {
+				result[key] = val;
+			}
+		} else if (typeof val === typeof baseVal) {
+			result[key] = val;
 		}
 	}
 	return result as T;
@@ -32,6 +35,7 @@ export class ConfigStore {
 	#config: DanmakuConfig = structuredClone(DEFAULT_CONFIG);
 	#listeners = new Set<Listener>();
 	#loaded = false;
+	#storageListenerAttached = false;
 
 	get current(): DanmakuConfig {
 		return this.#config;
@@ -49,6 +53,7 @@ export class ConfigStore {
 		}
 		this.#loaded = true;
 		setActiveLocale(this.#config.general.language);
+		this.#attachStorageListener();
 		return this.#config;
 	}
 
@@ -80,6 +85,26 @@ export class ConfigStore {
 		return () => {
 			this.#listeners.delete(listener);
 		};
+	}
+
+	#attachStorageListener(): void {
+		if (this.#storageListenerAttached) return;
+		try {
+			if (typeof browser?.storage?.onChanged?.addListener !== 'function') return;
+			this.#storageListenerAttached = true;
+			browser.storage.onChanged.addListener((changes, areaName) => {
+				if (areaName !== 'local') return;
+				const nextRaw = changes[STORAGE_KEY]?.newValue;
+				if (!nextRaw) return;
+				const merged = deepMerge(DEFAULT_CONFIG, nextRaw);
+				if (JSON.stringify(merged) === JSON.stringify(this.#config)) return;
+				this.#config = merged;
+				setActiveLocale(this.#config.general.language);
+				this.#notify();
+			});
+		} catch {
+			// Ignore outside extension context.
+		}
 	}
 
 	#notify(): void {

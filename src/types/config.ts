@@ -178,7 +178,7 @@ export const DEFAULT_CONFIG: DanmakuConfig = {
 	translation: {
 		enabled: false,
 		targetLang: 'zh-CN',
-		excludeLangs: ['zh', 'zh-CN', 'zh-TW'],
+		excludeLangs: [],
 		timing: 'eager',
 		showOriginal: false,
 		prefixLang: false,
