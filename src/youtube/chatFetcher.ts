@@ -3,8 +3,16 @@ import type { YtLiveChatAction, YtReplayChatItemAction } from '../types/youtube'
 import { fetchInnerTube } from './innertube';
 
 const MIN_POLL_MS = 350;
+const MAX_LIVE_POLL_MS = 2000;
 const SLOW_CONNECT_MS = 5000;
 const MAX_BACKOFF_MS = 10_000;
+const MAX_CONSECUTIVE_REFRESHES = 3;
+
+export interface LiveChatBatch {
+	actions: YtLiveChatAction[];
+	windowMs: number;
+	isInitialBurst?: boolean;
+}
 
 export type ChatStreamKind = 'live' | 'replay';
 
@@ -45,6 +53,7 @@ interface ContinuationResponse {
 			continuations?: Array<{
 				invalidationContinuationData?: { continuation?: string; timeoutMs?: number };
 				timedContinuationData?: { continuation?: string; timeoutMs?: number };
+				reloadContinuationData?: { continuation?: string };
 				liveChatReplayContinuationData?: {
 					continuation?: string;
 					timeUntilLastMessageMsec?: number;
@@ -85,10 +94,13 @@ export async function* fetchLiveChatStream(
 	signal: AbortSignal,
 	onStatus?: ChatStatusCallback,
 	shouldPause?: () => boolean,
-): AsyncGenerator<YtLiveChatAction[]> {
+	refreshContinuation?: () => Promise<string | null>,
+): AsyncGenerator<LiveChatBatch> {
 	let continuation: string | undefined = initialContinuation;
 	let consecutiveErrors = 0;
+	let consecutiveRefreshes = 0;
 	let hasConnected = false;
+	let isInitialBurst = true;
 
 	const emit = (
 		phase: ChatConnectionPhase,
@@ -121,11 +133,13 @@ export async function* fetchLiveChatStream(
 				continue;
 			}
 			try {
+				const reqStart = Date.now();
 				const json: ContinuationResponse = await fetchInnerTube<ContinuationResponse>(
 					'/youtubei/v1/live_chat/get_live_chat',
 					{ continuation },
 					signal,
 				);
+				const reqElapsed = Date.now() - reqStart;
 				if (!hasConnected) {
 					hasConnected = true;
 					clearTimeout(slowTimer);
@@ -137,13 +151,52 @@ export async function* fetchLiveChatStream(
 
 				const cont = json.continuationContents?.liveChatContinuation;
 				const actions = (cont?.actions ?? []) as YtLiveChatAction[];
-				if (actions.length > 0) yield actions;
-
 				const next = cont?.continuations?.[0];
-				const data = next?.invalidationContinuationData ?? next?.timedContinuationData;
-				continuation = data?.continuation;
-				const waitMs = Math.max(MIN_POLL_MS, Math.min(data?.timeoutMs ?? 1000, 5000));
-				await sleep(waitMs, signal);
+				const data =
+					next?.invalidationContinuationData ??
+					next?.timedContinuationData ??
+					next?.reloadContinuationData;
+				const nextCont = data?.continuation;
+				const timeoutMs =
+					next?.invalidationContinuationData?.timeoutMs ?? next?.timedContinuationData?.timeoutMs;
+				const targetIntervalMs = Math.max(
+					MIN_POLL_MS,
+					Math.min(timeoutMs ?? 1000, MAX_LIVE_POLL_MS),
+				);
+				const sleepMs = Math.max(MIN_POLL_MS, targetIntervalMs - reqElapsed);
+				const expectedCycleMs = Math.max(targetIntervalMs, reqElapsed + sleepMs);
+
+				if (actions.length > 0) {
+					yield { actions, windowMs: expectedCycleMs, isInitialBurst };
+					isInitialBurst = false;
+				} else if (isInitialBurst) {
+					isInitialBurst = false;
+				}
+
+				if (nextCont) {
+					consecutiveRefreshes = 0;
+					continuation = nextCont;
+					await sleep(sleepMs, signal);
+					continue;
+				}
+
+				// Continuation missing (expired token or transient empty response after network stutter).
+				// Attempt to fetch a fresh continuation before declaring the livestream ended.
+				if (refreshContinuation && consecutiveRefreshes < MAX_CONSECUTIVE_REFRESHES) {
+					consecutiveRefreshes++;
+					emit('retrying', 'status.retryingLive', { reason: 'continuation expired' });
+					const refreshed = await refreshContinuation();
+					if (signal.aborted) break;
+					if (refreshed) {
+						continuation = refreshed;
+						isInitialBurst = true;
+						emit('connected', 'status.recoveredLive');
+						await sleep(MIN_POLL_MS, signal);
+						continue;
+					}
+				}
+
+				continuation = undefined;
 			} catch (err) {
 				if (signal.aborted) break;
 				clearTimeout(slowTimer);
