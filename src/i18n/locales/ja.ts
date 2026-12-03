@@ -92,6 +92,10 @@ export const ja: I18nMessages = {
 	'filter.mutedChar': '文字数分を伏せ字に置換',
 	'filter.useRegexp': '正規表現を有効にする',
 	'filter.mutedPlaceholder': '1行に1つNGワードを入力...',
+	'filter.mutedAuthorsSection': 'ミュート済み投稿者',
+	'filter.mutedAuthorsEmpty': 'ミュート済み投稿者はいません（弾幕を右クリックでミュート）',
+	'filter.unmuteAuthor': '解除',
+	'filter.clearMutedAuthors': 'すべてクリア',
 
 	'translation.section': 'リアルタイム翻訳',
 	'translation.previewLabel': '翻訳プレビュー',
@@ -128,6 +132,7 @@ export const ja: I18nMessages = {
 	'general.timeShiftSec': 'リプレイ時間オフセット（秒）',
 	'general.resetLabel': 'すべての設定をリセット',
 	'general.resetBtn': '初期値に戻す',
+	'general.resetConfirm': 'もう一度クリックして確定',
 
 	'ctx.fallbackAuthor': '弾幕',
 	'ctx.resume': 'スクロール再開',

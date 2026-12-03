@@ -92,6 +92,10 @@ export const ko: I18nMessages = {
 	'filter.mutedChar': '글자 수만큼 마스킹',
 	'filter.useRegexp': '정규 표현식 사용',
 	'filter.mutedPlaceholder': '한 줄에 하나씩 차단 단어 입력...',
+	'filter.mutedAuthorsSection': '차단된 작성자',
+	'filter.mutedAuthorsEmpty': '차단된 작성자가 없습니다 (탄막 우클릭으로 차단)',
+	'filter.unmuteAuthor': '해제',
+	'filter.clearMutedAuthors': '전체 삭제',
 
 	'translation.section': '실시간 번역',
 	'translation.previewLabel': '번역 미리보기',
@@ -128,6 +132,7 @@ export const ko: I18nMessages = {
 	'general.timeShiftSec': '다시보기 시간 오프셋 (초)',
 	'general.resetLabel': '모든 설정 초기화',
 	'general.resetBtn': '기본값 복원',
+	'general.resetConfirm': '다시 클릭하여 확인',
 
 	'ctx.fallbackAuthor': '탄막',
 	'ctx.resume': '계속 재생',

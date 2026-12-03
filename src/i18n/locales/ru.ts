@@ -92,6 +92,10 @@ export const ru: I18nMessages = {
 	'filter.mutedChar': 'Замаскировать по длине',
 	'filter.useRegexp': 'Использовать регулярные выражения',
 	'filter.mutedPlaceholder': 'По одному слову на строку...',
+	'filter.mutedAuthorsSection': 'Скрытые авторы',
+	'filter.mutedAuthorsEmpty': 'Нет скрытых авторов (ПКМ по комментарию для скрытия)',
+	'filter.unmuteAuthor': 'Удалить',
+	'filter.clearMutedAuthors': 'Очистить',
 
 	'translation.section': 'Перевод в реальном времени',
 	'translation.previewLabel': 'Предпросмотр',
@@ -128,6 +132,7 @@ export const ru: I18nMessages = {
 	'general.timeShiftSec': 'Сдвиг времени записи (сек)',
 	'general.resetLabel': 'Сбросить все настройки',
 	'general.resetBtn': 'По умолчанию',
+	'general.resetConfirm': 'Нажмите ещё раз для подтверждения',
 
 	'ctx.fallbackAuthor': 'Чат',
 	'ctx.resume': 'Продолжить движение',

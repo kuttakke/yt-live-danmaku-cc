@@ -92,6 +92,10 @@ export const en: I18nMessages = {
 	'filter.mutedChar': 'Mask by Character Length',
 	'filter.useRegexp': 'Enable Regular Expressions',
 	'filter.mutedPlaceholder': 'One muted word per line...',
+	'filter.mutedAuthorsSection': 'Muted Authors',
+	'filter.mutedAuthorsEmpty': 'No muted authors (right-click any danmaku to mute)',
+	'filter.unmuteAuthor': 'Remove',
+	'filter.clearMutedAuthors': 'Clear All',
 
 	'translation.section': 'Live Translation',
 	'translation.previewLabel': 'Preview',
@@ -128,6 +132,7 @@ export const en: I18nMessages = {
 	'general.timeShiftSec': 'Replay Time Offset (sec)',
 	'general.resetLabel': 'Reset All Settings',
 	'general.resetBtn': 'Reset to Defaults',
+	'general.resetConfirm': 'Click Again to Confirm',
 
 	'ctx.fallbackAuthor': 'Danmaku',
 	'ctx.resume': 'Resume',

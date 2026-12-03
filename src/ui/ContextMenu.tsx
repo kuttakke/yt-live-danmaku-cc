@@ -5,6 +5,8 @@ export interface ContextMenuState {
 	x: number;
 	y: number;
 	item: DanmakuItemHandle;
+	viewportWidth?: number;
+	viewportHeight?: number;
 }
 
 interface ContextMenuProps {
@@ -64,10 +66,12 @@ export function ContextMenu({
 	onClose,
 }: ContextMenuProps) {
 	if (!state) return null;
-	const { x, y, item } = state;
+	const { x, y, item, viewportWidth, viewportHeight } = state;
 	const { authorName, authorId, plainText } = item.message;
-	const maxX = Math.max(8, window.innerWidth - 236);
-	const maxY = Math.max(8, window.innerHeight - 168);
+	const vw = viewportWidth ?? window.innerWidth;
+	const vh = viewportHeight ?? window.innerHeight;
+	const maxX = Math.max(8, vw - 236);
+	const maxY = Math.max(8, vh - 168);
 	const left = Math.min(Math.max(8, x), maxX);
 	const top = Math.min(Math.max(8, y), maxY);
 

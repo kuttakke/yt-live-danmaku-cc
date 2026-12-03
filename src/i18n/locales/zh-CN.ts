@@ -90,6 +90,10 @@ export const zhCN = {
 	'filter.mutedChar': '按字数替换为首字符',
 	'filter.useRegexp': '启用正则表达式',
 	'filter.mutedPlaceholder': '每行一个屏蔽词...',
+	'filter.mutedAuthorsSection': '已屏蔽用户',
+	'filter.mutedAuthorsEmpty': '暂无屏蔽用户（右键弹幕可快速屏蔽）',
+	'filter.unmuteAuthor': '解除',
+	'filter.clearMutedAuthors': '清空列表',
 
 	'translation.section': '实时翻译',
 	'translation.previewLabel': '译文预览',
@@ -126,6 +130,7 @@ export const zhCN = {
 	'general.timeShiftSec': '回放时间偏移（秒）',
 	'general.resetLabel': '重置所有设置',
 	'general.resetBtn': '恢复默认值',
+	'general.resetConfirm': '再次点击确认重置',
 
 	'ctx.fallbackAuthor': '弹幕',
 	'ctx.resume': '继续滚动',

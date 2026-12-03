@@ -239,6 +239,45 @@ export const SETTINGS_STYLES = `
 }
 .btn:hover { background: rgba(51, 65, 85, 0.95); }
 .btn.danger { border-color: rgba(239, 68, 68, 0.45); color: #fca5a5; }
+.btn.danger.confirm { background: #dc2626; border-color: #ef4444; color: #fff; font-weight: 600; }
+.muted-authors-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+.muted-authors-list {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+.muted-author-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 3px 8px;
+	border-radius: 999px;
+	background: rgba(15, 23, 42, 0.8);
+	border: 1px solid rgba(148, 163, 184, 0.22);
+	font-size: 11px;
+	color: #cbd5e1;
+	max-width: 100%;
+}
+.muted-author-id {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	max-width: 180px;
+}
+.muted-author-rm {
+	border: none;
+	background: transparent;
+	color: #fca5a5;
+	cursor: pointer;
+	font-size: 11px;
+	padding: 0 2px;
+}
+.muted-author-rm:hover { color: #fff; }
 .switch {
 	position: relative;
 	width: 38px;
@@ -353,11 +392,32 @@ export function SettingsPanel({
 	onRetryConnection,
 }: SettingsPanelProps) {
 	const [tab, setTab] = useState<TabId>('appearance');
+	const [mutedWordsDraft, setMutedWordsDraft] = useState(() => config.filter.mutedWords.join('\n'));
+	const [confirmReset, setConfirmReset] = useState(false);
 	const backdropRef = useRef<HTMLDivElement>(null);
 	const contentRef = useRef<HTMLDivElement>(null);
 	const { appearance, motion, visibility, filter, translation, general } = config;
 	const locale = resolveLocale(general.language);
 	const tr = (key: I18nKey, params?: Record<string, string | number>) => t(key, params, locale);
+
+	useEffect(() => {
+		const parsedDraft = mutedWordsDraft
+			.split('\n')
+			.map((s) => s.trim())
+			.filter(Boolean);
+		const same =
+			parsedDraft.length === filter.mutedWords.length &&
+			parsedDraft.every((w, i) => w === filter.mutedWords[i]);
+		if (!same) {
+			setMutedWordsDraft(filter.mutedWords.join('\n'));
+		}
+	}, [filter.mutedWords]);
+
+	useEffect(() => {
+		if (!confirmReset) return;
+		const timer = setTimeout(() => setConfirmReset(false), 4000);
+		return () => clearTimeout(timer);
+	}, [confirmReset]);
 
 	useEffect(() => {
 		const backdrop = backdropRef.current;
@@ -826,16 +886,66 @@ export function SettingsPanel({
 								</div>
 								<textarea
 									placeholder={tr('filter.mutedPlaceholder')}
-									value={filter.mutedWords.join('\n')}
-									onInput={(e) =>
+									value={mutedWordsDraft}
+									onInput={(e) => {
+										const raw = e.currentTarget.value;
+										setMutedWordsDraft(raw);
 										onUpdate('filter', {
-											mutedWords: e.currentTarget.value
+											mutedWords: raw
 												.split('\n')
 												.map((s) => s.trim())
 												.filter(Boolean),
-										})
-									}
+										});
+									}}
+									onBlur={() => {
+										const cleaned = mutedWordsDraft
+											.split('\n')
+											.map((s) => s.trim())
+											.filter(Boolean);
+										setMutedWordsDraft(cleaned.join('\n'));
+										onUpdate('filter', { mutedWords: cleaned });
+									}}
 								/>
+							</div>
+
+							<div class="section">
+								<div class="muted-authors-head">
+									<div class="section-title">{tr('filter.mutedAuthorsSection')}</div>
+									{filter.mutedAuthors.length > 0 && (
+										<button
+											type="button"
+											class="btn danger"
+											onClick={() => onUpdate('filter', { mutedAuthors: [] })}
+										>
+											{tr('filter.clearMutedAuthors')}
+										</button>
+									)}
+								</div>
+								{filter.mutedAuthors.length === 0 ? (
+									<span class="hint">{tr('filter.mutedAuthorsEmpty')}</span>
+								) : (
+									<div class="muted-authors-list">
+										{filter.mutedAuthors.map((authorId) => (
+											<span key={authorId} class="muted-author-pill">
+												<span class="muted-author-id" title={authorId}>
+													{authorId}
+												</span>
+												<button
+													type="button"
+													class="muted-author-rm"
+													title={tr('filter.unmuteAuthor')}
+													onClick={() =>
+														onUpdate('filter', {
+															mutedAuthors: filter.mutedAuthors.filter((id) => id !== authorId),
+														})
+													}
+												>
+													×
+												</button>
+											</span>
+										))}
+									</div>
+								)}
 							</div>
 						</>
 					)}
@@ -1042,8 +1152,19 @@ export function SettingsPanel({
 							</div>
 							<div class="row">
 								<span>{tr('general.resetLabel')}</span>
-								<button type="button" class="btn danger" onClick={onReset}>
-									{tr('general.resetBtn')}
+								<button
+									type="button"
+									class={`btn danger ${confirmReset ? 'confirm' : ''}`}
+									onClick={() => {
+										if (confirmReset) {
+											setConfirmReset(false);
+											onReset();
+										} else {
+											setConfirmReset(true);
+										}
+									}}
+								>
+									{confirmReset ? tr('general.resetConfirm') : tr('general.resetBtn')}
 								</button>
 							</div>
 						</div>
