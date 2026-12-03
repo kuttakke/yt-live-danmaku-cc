@@ -1,0 +1,1055 @@
+import { useEffect, useRef, useState } from 'preact/hooks';
+import {
+	type I18nKey,
+	type LanguageSetting,
+	type LocaleCode,
+	resolveLocale,
+	SUPPORTED_LOCALES,
+	t,
+} from '../i18n';
+import type {
+	DanmakuConfig,
+	EmojiMode,
+	FetchMode,
+	LayoutMode,
+	MutedWordMode,
+	OverlapStrategy,
+	RenderEngineMode,
+	SimultaneousMode,
+	TranslationProvider,
+} from '../types/config';
+import { type ChatConnectionStatus, resolveStatusMessage } from '../youtube/chatFetcher';
+import {
+	AppearancePreview,
+	MotionLayoutPreview,
+	SETTINGS_PREVIEW_STYLES,
+	TranslationPreview,
+} from './SettingsPreviews';
+
+type TabId = 'appearance' | 'motion' | 'filter' | 'translation' | 'general';
+
+interface SettingsPanelProps {
+	config: DanmakuConfig;
+	connectionStatus?: ChatConnectionStatus;
+	onUpdate: <K extends keyof DanmakuConfig>(section: K, patch: Partial<DanmakuConfig[K]>) => void;
+	onReset: () => void;
+	onClose: () => void;
+	onClearScreen: () => void;
+	onSendTestDanmaku?: () => void;
+	onRetryConnection?: () => void;
+}
+
+const TABS: Array<{ id: TabId; labelKey: I18nKey }> = [
+	{ id: 'appearance', labelKey: 'tab.appearance' },
+	{ id: 'motion', labelKey: 'tab.motion' },
+	{ id: 'filter', labelKey: 'tab.filter' },
+	{ id: 'translation', labelKey: 'tab.translation' },
+	{ id: 'general', labelKey: 'tab.general' },
+];
+
+export const SETTINGS_STYLES = `
+:host {
+	all: initial;
+	font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+	color: #f1f5f9;
+}
+.backdrop {
+	position: fixed;
+	inset: 0;
+	z-index: 2147483645;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: rgba(2, 6, 23, 0.56);
+	overscroll-behavior: contain;
+}
+.panel {
+	width: min(560px, 92vw);
+	max-height: min(640px, 86vh);
+	background: rgba(15, 23, 42, 0.97);
+	border: 1px solid rgba(148, 163, 184, 0.22);
+	border-radius: 14px;
+	box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55);
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	contain: layout style;
+}
+.header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 14px 18px;
+	border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+.brand {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-weight: 700;
+	font-size: 15px;
+	letter-spacing: 0.2px;
+}
+.badge {
+	font-size: 11px;
+	font-weight: 600;
+	padding: 2px 7px;
+	border-radius: 999px;
+	background: rgba(239, 68, 68, 0.18);
+	color: #fca5a5;
+}
+.header-actions {
+	display: flex;
+	gap: 8px;
+}
+.tabs {
+	display: flex;
+	gap: 4px;
+	padding: 8px 14px;
+	background: rgba(2, 6, 23, 0.35);
+	border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+.tabs::-webkit-scrollbar { display: none; }
+.tab {
+	border: none;
+	background: transparent;
+	color: #94a3b8;
+	font-size: 13px;
+	font-weight: 500;
+	padding: 6px 12px;
+	border-radius: 8px;
+	cursor: pointer;
+	transition: background 0.15s, color 0.15s;
+	white-space: nowrap;
+}
+.tab:hover {
+	color: #e2e8f0;
+	background: rgba(148, 163, 184, 0.1);
+}
+.tab.active {
+	color: #fff;
+	background: #ef4444;
+	font-weight: 600;
+}
+.content {
+	padding: 16px 18px;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+	flex: 1;
+	scrollbar-width: thin;
+	scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+}
+.content::-webkit-scrollbar {
+	width: 6px;
+}
+.content::-webkit-scrollbar-track {
+	background: transparent;
+}
+.content::-webkit-scrollbar-thumb {
+	background: rgba(148, 163, 184, 0.32);
+	border-radius: 999px;
+}
+.content::-webkit-scrollbar-thumb:hover {
+	background: rgba(148, 163, 184, 0.52);
+}
+.section {
+	background: rgba(30, 41, 59, 0.55);
+	border: 1px solid rgba(148, 163, 184, 0.12);
+	border-radius: 10px;
+	padding: 12px 14px;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.section-title {
+	font-size: 12px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.6px;
+	color: #94a3b8;
+}
+.row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	font-size: 13px;
+}
+.row-label {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.hint {
+	font-size: 11px;
+	color: #94a3b8;
+}
+.slider-wrap {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-width: 210px;
+}
+.slider-wrap input[type="range"] {
+	flex: 1;
+	accent-color: #ef4444;
+	cursor: pointer;
+}
+.val {
+	min-width: 48px;
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+	font-size: 12px;
+	color: #cbd5e1;
+}
+.seg {
+	display: inline-flex;
+	background: rgba(15, 23, 42, 0.85);
+	border-radius: 8px;
+	padding: 2px;
+	border: 1px solid rgba(148, 163, 184, 0.18);
+}
+.seg button {
+	border: none;
+	background: transparent;
+	color: #94a3b8;
+	font-size: 12px;
+	padding: 4px 10px;
+	border-radius: 6px;
+	cursor: pointer;
+}
+.seg button.active {
+	background: #ef4444;
+	color: #fff;
+	font-weight: 600;
+}
+.btn {
+	border: 1px solid rgba(148, 163, 184, 0.24);
+	background: rgba(30, 41, 59, 0.9);
+	color: #e2e8f0;
+	font-size: 12px;
+	padding: 5px 10px;
+	border-radius: 7px;
+	cursor: pointer;
+}
+.btn:hover { background: rgba(51, 65, 85, 0.95); }
+.btn.danger { border-color: rgba(239, 68, 68, 0.45); color: #fca5a5; }
+.switch {
+	position: relative;
+	width: 38px;
+	height: 22px;
+	appearance: none;
+	background: rgba(100, 116, 139, 0.45);
+	border-radius: 999px;
+	cursor: pointer;
+	transition: background 0.15s;
+	flex-shrink: 0;
+}
+.switch::after {
+	content: '';
+	position: absolute;
+	top: 3px;
+	left: 3px;
+	width: 16px;
+	height: 16px;
+	border-radius: 50%;
+	background: #fff;
+	transition: transform 0.15s;
+}
+.switch:checked { background: #ef4444; }
+.switch:checked::after { transform: translateX(16px); }
+.chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 5px 10px;
+	border-radius: 8px;
+	background: rgba(15, 23, 42, 0.7);
+	border: 1px solid rgba(148, 163, 184, 0.18);
+	font-size: 12px;
+	cursor: pointer;
+	user-select: none;
+}
+.chip.on {
+	border-color: rgba(239, 68, 68, 0.7);
+	background: rgba(239, 68, 68, 0.16);
+}
+.chip input[type="color"] {
+	width: 18px;
+	height: 18px;
+	padding: 0;
+	border: none;
+	background: transparent;
+	cursor: pointer;
+}
+input[type="text"], input[type="password"], input[type="number"], select, textarea {
+	background: rgba(15, 23, 42, 0.85);
+	border: 1px solid rgba(148, 163, 184, 0.24);
+	border-radius: 7px;
+	color: #f8fafc;
+	font-size: 12px;
+	padding: 6px 9px;
+	outline: none;
+}
+input:focus, select:focus, textarea:focus { border-color: #ef4444; }
+textarea { width: 100%; box-sizing: border-box; min-height: 76px; resize: vertical; font-family: inherit; }
+${SETTINGS_PREVIEW_STYLES}
+`;
+
+function formatStatusLabel(status: ChatConnectionStatus | undefined, locale: LocaleCode): string {
+	if (!status) return t('status.unknown', undefined, locale);
+	const resolved = resolveStatusMessage(status, locale);
+	const kindLabel =
+		status.kind === 'replay'
+			? t('status.kindReplay', undefined, locale)
+			: status.kind === 'live'
+				? t('status.kindLive', undefined, locale)
+				: '';
+	switch (status.phase) {
+		case 'connected':
+			return (
+				resolved ||
+				(kindLabel
+					? t('status.connectedKind', { kind: kindLabel }, locale)
+					: t('status.connected', undefined, locale))
+			);
+		case 'connecting':
+			return resolved || t('status.connecting', undefined, locale);
+		case 'slow':
+			return resolved || t('status.slow', undefined, locale);
+		case 'retrying':
+			return resolved || t('status.retrying', undefined, locale);
+		case 'error':
+			return resolved || t('status.error', undefined, locale);
+		case 'no_chat':
+			return resolved || t('status.noChat', undefined, locale);
+		case 'ended':
+			return resolved || t('status.ended', undefined, locale);
+		case 'dependent_waiting':
+			return resolved || t('status.dependentWaiting', undefined, locale);
+		default:
+			return t('status.idle', undefined, locale);
+	}
+}
+
+export function SettingsPanel({
+	config,
+	connectionStatus,
+	onUpdate,
+	onReset,
+	onClose,
+	onClearScreen,
+	onSendTestDanmaku,
+	onRetryConnection,
+}: SettingsPanelProps) {
+	const [tab, setTab] = useState<TabId>('appearance');
+	const backdropRef = useRef<HTMLDivElement>(null);
+	const contentRef = useRef<HTMLDivElement>(null);
+	const { appearance, motion, visibility, filter, translation, general } = config;
+	const locale = resolveLocale(general.language);
+	const tr = (key: I18nKey, params?: Record<string, string | number>) => t(key, params, locale);
+
+	useEffect(() => {
+		const backdrop = backdropRef.current;
+		if (!backdrop) return;
+		const onWheel = (e: WheelEvent) => {
+			const target = e.target as HTMLElement | null;
+			if (target?.tagName === 'TEXTAREA') return;
+			const content = contentRef.current;
+			if (content && target && content.contains(target)) {
+				if (content.scrollHeight <= content.clientHeight) {
+					e.preventDefault();
+				}
+				return;
+			}
+			e.preventDefault();
+		};
+		backdrop.addEventListener('wheel', onWheel, { passive: false });
+		return () => backdrop.removeEventListener('wheel', onWheel);
+	}, []);
+
+	return (
+		<div
+			ref={backdropRef}
+			class="backdrop"
+			onClick={(e) => e.target === e.currentTarget && onClose()}
+		>
+			<div class="panel">
+				<div class="header">
+					<div class="brand">
+						<span>YT Live Danmaku CC</span>
+						<span class="badge">
+							{general.renderEngine === 'css' ? tr('header.engineCss') : tr('header.engineCanvas')}
+						</span>
+					</div>
+					<div class="header-actions">
+						{onSendTestDanmaku && (
+							<button type="button" class="btn" onClick={onSendTestDanmaku}>
+								{tr('header.testDanmaku')}
+							</button>
+						)}
+						<button type="button" class="btn" onClick={onClearScreen}>
+							{tr('header.clearScreen')}
+						</button>
+						<button type="button" class="btn" onClick={onClose}>
+							{tr('header.close')}
+						</button>
+					</div>
+				</div>
+
+				<div class="tabs">
+					{TABS.map((item) => (
+						<button
+							key={item.id}
+							type="button"
+							class={`tab ${tab === item.id ? 'active' : ''}`}
+							onClick={() => setTab(item.id)}
+						>
+							{tr(item.labelKey)}
+						</button>
+					))}
+				</div>
+
+				<div ref={contentRef} class="content">
+					{tab === 'appearance' && (
+						<>
+							<AppearancePreview config={config} />
+							<div class="section">
+								<div class="section-title">{tr('appearance.textSection')}</div>
+								<div class="row">
+									<span>{tr('appearance.fontSize')}</span>
+									<div class="slider-wrap">
+										<input
+											type="range"
+											min={14}
+											max={64}
+											step={1}
+											value={appearance.fontSize}
+											onInput={(e) =>
+												onUpdate('appearance', { fontSize: Number(e.currentTarget.value) })
+											}
+										/>
+										<span class="val">{appearance.fontSize}px</span>
+									</div>
+								</div>
+								<div class="row">
+									<span>{tr('appearance.lineHeight')}</span>
+									<div class="slider-wrap">
+										<input
+											type="range"
+											min={1.0}
+											max={2.0}
+											step={0.05}
+											value={appearance.lineHeight}
+											onInput={(e) =>
+												onUpdate('appearance', { lineHeight: Number(e.currentTarget.value) })
+											}
+										/>
+										<span class="val">{appearance.lineHeight.toFixed(2)}×</span>
+									</div>
+								</div>
+								<div class="row">
+									<span>{tr('appearance.opacity')}</span>
+									<div class="slider-wrap">
+										<input
+											type="range"
+											min={0.15}
+											max={1}
+											step={0.05}
+											value={appearance.opacity}
+											onInput={(e) =>
+												onUpdate('appearance', { opacity: Number(e.currentTarget.value) })
+											}
+										/>
+										<span class="val">{Math.round(appearance.opacity * 100)}%</span>
+									</div>
+								</div>
+								<div class="row">
+									<span>{tr('appearance.fontWeight')}</span>
+									<div class="seg">
+										{[400, 500, 600, 700].map((w) => (
+											<button
+												key={w}
+												type="button"
+												class={appearance.fontWeight === w ? 'active' : ''}
+												onClick={() => onUpdate('appearance', { fontWeight: w })}
+											>
+												{w}
+											</button>
+										))}
+									</div>
+								</div>
+							</div>
+
+							<div class="section">
+								<div class="section-title">{tr('appearance.strokeSection')}</div>
+								<div class="row">
+									<span>{tr('appearance.strokeWidth')}</span>
+									<div class="slider-wrap">
+										<input
+											type="range"
+											min={0}
+											max={4}
+											step={0.5}
+											value={appearance.strokeWidth}
+											onInput={(e) =>
+												onUpdate('appearance', { strokeWidth: Number(e.currentTarget.value) })
+											}
+										/>
+										<span class="val">{appearance.strokeWidth}px</span>
+									</div>
+								</div>
+								<div class="row">
+									<span>{tr('appearance.strokeBlur')}</span>
+									<div class="slider-wrap">
+										<input
+											type="range"
+											min={0}
+											max={8}
+											step={1}
+											value={appearance.strokeBlur}
+											onInput={(e) =>
+												onUpdate('appearance', { strokeBlur: Number(e.currentTarget.value) })
+											}
+										/>
+										<span class="val">{appearance.strokeBlur}px</span>
+									</div>
+								</div>
+								<div class="row">
+									<span>{tr('appearance.strokeColor')}</span>
+									<input
+										type="color"
+										value={appearance.strokeColor}
+										onInput={(e) => onUpdate('appearance', { strokeColor: e.currentTarget.value })}
+									/>
+								</div>
+								<div class="row">
+									<span>{tr('appearance.cardBgOpacity')}</span>
+									<div class="slider-wrap">
+										<input
+											type="range"
+											min={0.3}
+											max={1}
+											step={0.05}
+											value={appearance.cardBgOpacity}
+											onInput={(e) =>
+												onUpdate('appearance', { cardBgOpacity: Number(e.currentTarget.value) })
+											}
+										/>
+										<span class="val">{Math.round(appearance.cardBgOpacity * 100)}%</span>
+									</div>
+								</div>
+							</div>
+						</>
+					)}
+
+					{tab === 'motion' && (
+						<>
+							<MotionLayoutPreview config={config} />
+							<div class="section">
+								<div class="section-title">{tr('motion.speedSection')}</div>
+								<div class="row">
+									<span>{tr('motion.speedMode')}</span>
+									<div class="seg">
+										<button
+											type="button"
+											class={motion.speedMode === 'duration' ? 'active' : ''}
+											onClick={() => onUpdate('motion', { speedMode: 'duration' })}
+										>
+											{tr('motion.speedDuration')}
+										</button>
+										<button
+											type="button"
+											class={motion.speedMode === 'speed' ? 'active' : ''}
+											onClick={() => onUpdate('motion', { speedMode: 'speed' })}
+										>
+											{tr('motion.speedPx')}
+										</button>
+									</div>
+								</div>
+								{motion.speedMode === 'duration' ? (
+									<div class="row">
+										<span>{tr('motion.durationSec')}</span>
+										<div class="slider-wrap">
+											<input
+												type="range"
+												min={3}
+												max={18}
+												step={0.5}
+												value={motion.durationSec}
+												onInput={(e) =>
+													onUpdate('motion', { durationSec: Number(e.currentTarget.value) })
+												}
+											/>
+											<span class="val">{motion.durationSec}s</span>
+										</div>
+									</div>
+								) : (
+									<div class="row">
+										<span>{tr('motion.pxPerSec')}</span>
+										<div class="slider-wrap">
+											<input
+												type="range"
+												min={80}
+												max={480}
+												step={10}
+												value={motion.pxPerSec}
+												onInput={(e) =>
+													onUpdate('motion', { pxPerSec: Number(e.currentTarget.value) })
+												}
+											/>
+											<span class="val">{motion.pxPerSec}px/s</span>
+										</div>
+									</div>
+								)}
+							</div>
+
+							<div class="section">
+								<div class="section-title">{tr('motion.layoutSection')}</div>
+								<div class="row">
+									<span>{tr('motion.areaPercent')}</span>
+									<div class="slider-wrap">
+										<input
+											type="range"
+											min={25}
+											max={100}
+											step={5}
+											value={motion.areaPercent}
+											onInput={(e) =>
+												onUpdate('motion', { areaPercent: Number(e.currentTarget.value) })
+											}
+										/>
+										<span class="val">{motion.areaPercent}%</span>
+									</div>
+								</div>
+								<div class="row">
+									<span>{tr('motion.limit')}</span>
+									<div class="slider-wrap">
+										<input
+											type="range"
+											min={0}
+											max={600}
+											step={20}
+											value={motion.limit}
+											onInput={(e) => onUpdate('motion', { limit: Number(e.currentTarget.value) })}
+										/>
+										<span class="val">{motion.limit || tr('motion.unlimited')}</span>
+									</div>
+								</div>
+								<div class="row">
+									<span>{tr('motion.layoutMode')}</span>
+									<div class="seg">
+										{(
+											[
+												['dense', 'motion.layoutDense'],
+												['random', 'motion.layoutRandom'],
+											] as Array<[LayoutMode, I18nKey]>
+										).map(([val, labelKey]) => (
+											<button
+												key={val}
+												type="button"
+												class={motion.layoutMode === val ? 'active' : ''}
+												onClick={() => onUpdate('motion', { layoutMode: val })}
+											>
+												{tr(labelKey)}
+											</button>
+										))}
+									</div>
+								</div>
+								<div class="row">
+									<span>{tr('motion.overlap')}</span>
+									<select
+										value={motion.overlap}
+										onChange={(e) =>
+											onUpdate('motion', { overlap: e.currentTarget.value as OverlapStrategy })
+										}
+									>
+										<option value="fade-stagger">{tr('motion.overlapFadeStagger')}</option>
+										<option value="fade">{tr('motion.overlapFade')}</option>
+										<option value="stagger">{tr('motion.overlapStagger')}</option>
+										<option value="none">{tr('motion.overlapNone')}</option>
+									</select>
+								</div>
+								<div class="row">
+									<span>{tr('motion.fromBottom')}</span>
+									<input
+										type="checkbox"
+										class="switch"
+										checked={motion.fromBottom}
+										onChange={(e) => onUpdate('motion', { fromBottom: e.currentTarget.checked })}
+									/>
+								</div>
+								<div class="row">
+									<span>{tr('motion.reverseX')}</span>
+									<input
+										type="checkbox"
+										class="switch"
+										checked={motion.reverseX}
+										onChange={(e) => onUpdate('motion', { reverseX: e.currentTarget.checked })}
+									/>
+								</div>
+							</div>
+						</>
+					)}
+
+					{tab === 'filter' && (
+						<>
+							<div class="section">
+								<div class="section-title">{tr('filter.typesSection')}</div>
+								<div class="chips">
+									{(
+										[
+											['normal', 'filter.roleNormal'],
+											['member', 'filter.roleMember'],
+											['moderator', 'filter.roleModerator'],
+											['owner', 'filter.roleOwner'],
+											['verified', 'filter.roleVerified'],
+										] as const
+									).map(([role, labelKey]) => (
+										<label key={role} class={`chip ${visibility[role] ? 'on' : ''}`}>
+											<input
+												type="checkbox"
+												checked={visibility[role]}
+												onChange={(e) =>
+													onUpdate('visibility', { [role]: e.currentTarget.checked })
+												}
+											/>
+											<span>{tr(labelKey)}</span>
+											<input
+												type="color"
+												value={visibility.colors[role]}
+												onInput={(e) =>
+													onUpdate('visibility', {
+														colors: { ...visibility.colors, [role]: e.currentTarget.value },
+													})
+												}
+											/>
+										</label>
+									))}
+								</div>
+								<div class="chips">
+									{(
+										[
+											['paidMessage', 'filter.typePaidMessage'],
+											['paidSticker', 'filter.typePaidSticker'],
+											['membership', 'filter.typeMembership'],
+											['gift', 'filter.typeGift'],
+											['poll', 'filter.typePoll'],
+										] as const
+									).map(([key, labelKey]) => (
+										<label key={key} class={`chip ${visibility[key] ? 'on' : ''}`}>
+											<input
+												type="checkbox"
+												checked={visibility[key]}
+												onChange={(e) => onUpdate('visibility', { [key]: e.currentTarget.checked })}
+											/>
+											<span>{tr(labelKey)}</span>
+										</label>
+									))}
+								</div>
+								<div class="row">
+									<span>{tr('filter.showAuthorName')}</span>
+									<input
+										type="checkbox"
+										class="switch"
+										checked={visibility.showAuthorName}
+										onChange={(e) =>
+											onUpdate('visibility', { showAuthorName: e.currentTarget.checked })
+										}
+									/>
+								</div>
+								<div class="row">
+									<span>{tr('filter.emojiMode')}</span>
+									<select
+										value={visibility.emojiMode}
+										onChange={(e) =>
+											onUpdate('visibility', { emojiMode: e.currentTarget.value as EmojiMode })
+										}
+									>
+										<option value="all">{tr('filter.emojiAll')}</option>
+										<option value="shortcut">{tr('filter.emojiShortcut')}</option>
+										<option value="label">{tr('filter.emojiLabel')}</option>
+										<option value="none">{tr('filter.emojiNone')}</option>
+									</select>
+								</div>
+								<div class="row">
+									<span>{tr('filter.simultaneous')}</span>
+									<select
+										value={filter.simultaneous}
+										onChange={(e) =>
+											onUpdate('filter', {
+												simultaneous: e.currentTarget.value as SimultaneousMode,
+											})
+										}
+									>
+										<option value="merge">{tr('filter.simMerge')}</option>
+										<option value="all">{tr('filter.simAll')}</option>
+										<option value="first">{tr('filter.simFirst')}</option>
+									</select>
+								</div>
+							</div>
+
+							<div class="section">
+								<div class="section-title">{tr('filter.mutedSection')}</div>
+								<div class="row">
+									<span>{tr('filter.mutedMode')}</span>
+									<select
+										value={filter.mutedMode}
+										onChange={(e) =>
+											onUpdate('filter', { mutedMode: e.currentTarget.value as MutedWordMode })
+										}
+									>
+										<option value="off">{tr('filter.mutedOff')}</option>
+										<option value="hide">{tr('filter.mutedHide')}</option>
+										<option value="word">{tr('filter.mutedWord')}</option>
+										<option value="char">{tr('filter.mutedChar')}</option>
+									</select>
+								</div>
+								<div class="row">
+									<span>{tr('filter.useRegexp')}</span>
+									<input
+										type="checkbox"
+										class="switch"
+										checked={filter.useRegexp}
+										onChange={(e) => onUpdate('filter', { useRegexp: e.currentTarget.checked })}
+									/>
+								</div>
+								<textarea
+									placeholder={tr('filter.mutedPlaceholder')}
+									value={filter.mutedWords.join('\n')}
+									onInput={(e) =>
+										onUpdate('filter', {
+											mutedWords: e.currentTarget.value
+												.split('\n')
+												.map((s) => s.trim())
+												.filter(Boolean),
+										})
+									}
+								/>
+							</div>
+						</>
+					)}
+
+					{tab === 'translation' && (
+						<div class="section">
+							<div class="section-title">{tr('translation.section')}</div>
+							<TranslationPreview config={config} />
+							<div class="row">
+								<span>{tr('translation.enabled')}</span>
+								<input
+									type="checkbox"
+									class="switch"
+									checked={translation.enabled}
+									onChange={(e) => onUpdate('translation', { enabled: e.currentTarget.checked })}
+								/>
+							</div>
+							<div class="row">
+								<span>{tr('translation.targetLang')}</span>
+								<input
+									type="text"
+									value={translation.targetLang}
+									onInput={(e) => onUpdate('translation', { targetLang: e.currentTarget.value })}
+								/>
+							</div>
+							<div class="row">
+								<span>{tr('translation.provider')}</span>
+								<select
+									value={translation.provider}
+									onChange={(e) =>
+										onUpdate('translation', {
+											provider: e.currentTarget.value as TranslationProvider,
+										})
+									}
+								>
+									<option value="google">{tr('translation.providerGoogle')}</option>
+									<option value="openai">{tr('translation.providerOpenai')}</option>
+								</select>
+							</div>
+							{translation.provider === 'openai' && (
+								<>
+									<div class="row">
+										<span>{tr('translation.apiUrl')}</span>
+										<input
+											type="text"
+											placeholder="https://api.openai.com/v1/chat/completions"
+											value={translation.apiUrl}
+											onInput={(e) => onUpdate('translation', { apiUrl: e.currentTarget.value })}
+										/>
+									</div>
+									<div class="row">
+										<span>{tr('translation.apiKey')}</span>
+										<input
+											type="password"
+											value={translation.apiKey}
+											onInput={(e) => onUpdate('translation', { apiKey: e.currentTarget.value })}
+										/>
+									</div>
+									<div class="row">
+										<span>{tr('translation.modelName')}</span>
+										<input
+											type="text"
+											value={translation.modelName}
+											onInput={(e) => onUpdate('translation', { modelName: e.currentTarget.value })}
+										/>
+									</div>
+								</>
+							)}
+							<div class="row">
+								<span>{tr('translation.showOriginal')}</span>
+								<input
+									type="checkbox"
+									class="switch"
+									checked={translation.showOriginal}
+									onChange={(e) =>
+										onUpdate('translation', { showOriginal: e.currentTarget.checked })
+									}
+								/>
+							</div>
+							<div class="row">
+								<span>{tr('translation.prefixLang')}</span>
+								<input
+									type="checkbox"
+									class="switch"
+									checked={translation.prefixLang}
+									onChange={(e) => onUpdate('translation', { prefixLang: e.currentTarget.checked })}
+								/>
+							</div>
+						</div>
+					)}
+
+					{tab === 'general' && (
+						<div class="section">
+							<div class="section-title">{tr('general.section')}</div>
+							<div class="row">
+								<span>{tr('general.language')}</span>
+								<select
+									value={general.language}
+									onChange={(e) =>
+										onUpdate('general', { language: e.currentTarget.value as LanguageSetting })
+									}
+								>
+									<option value="auto">{tr('general.languageAuto')}</option>
+									{SUPPORTED_LOCALES.map((loc) => (
+										<option key={loc.code} value={loc.code}>
+											{loc.nativeName}
+										</option>
+									))}
+								</select>
+							</div>
+							{connectionStatus && (
+								<div class="row">
+									<div class="row-label">
+										<span>{tr('general.connectionStatus')}</span>
+										<span class="hint">{formatStatusLabel(connectionStatus, locale)}</span>
+									</div>
+									{onRetryConnection && (
+										<button type="button" class="btn" onClick={onRetryConnection}>
+											{tr('general.reconnect')}
+										</button>
+									)}
+								</div>
+							)}
+							<div class="row">
+								<span>{tr('general.enabled')}</span>
+								<input
+									type="checkbox"
+									class="switch"
+									checked={general.enabled}
+									onChange={(e) => onUpdate('general', { enabled: e.currentTarget.checked })}
+								/>
+							</div>
+							<div class="row">
+								<div class="row-label">
+									<span>{tr('general.renderEngine')}</span>
+									<span class="hint">{tr('general.renderEngineHint')}</span>
+								</div>
+								<div class="seg">
+									{(
+										[
+											['css', 'header.engineCss'],
+											['canvas', 'header.engineCanvas'],
+										] as Array<[RenderEngineMode, I18nKey]>
+									).map(([val, labelKey]) => (
+										<button
+											key={val}
+											type="button"
+											class={general.renderEngine === val ? 'active' : ''}
+											onClick={() => onUpdate('general', { renderEngine: val })}
+										>
+											{tr(labelKey)}
+										</button>
+									))}
+								</div>
+							</div>
+							<div class="row">
+								<div class="row-label">
+									<span>{tr('general.pauseOnRightClick')}</span>
+									<span class="hint">{tr('general.pauseOnRightClickHint')}</span>
+								</div>
+								<input
+									type="checkbox"
+									class="switch"
+									checked={general.pauseOnRightClick}
+									onChange={(e) =>
+										onUpdate('general', { pauseOnRightClick: e.currentTarget.checked })
+									}
+								/>
+							</div>
+							<div class="row">
+								<span>{tr('general.fetchModeLive')}</span>
+								<select
+									value={general.fetchModeLive}
+									onChange={(e) =>
+										onUpdate('general', { fetchModeLive: e.currentTarget.value as FetchMode })
+									}
+								>
+									<option value="independent">{tr('general.fetchIndependentLive')}</option>
+									<option value="dependent">{tr('general.fetchDependent')}</option>
+								</select>
+							</div>
+							<div class="row">
+								<span>{tr('general.fetchModeReplay')}</span>
+								<select
+									value={general.fetchModeReplay}
+									onChange={(e) =>
+										onUpdate('general', { fetchModeReplay: e.currentTarget.value as FetchMode })
+									}
+								>
+									<option value="independent">{tr('general.fetchIndependent')}</option>
+									<option value="dependent">{tr('general.fetchDependent')}</option>
+								</select>
+							</div>
+							<div class="row">
+								<span>{tr('general.timeShiftSec')}</span>
+								<input
+									type="number"
+									step={0.5}
+									value={general.timeShiftSec}
+									onInput={(e) =>
+										onUpdate('general', { timeShiftSec: Number(e.currentTarget.value) || 0 })
+									}
+								/>
+							</div>
+							<div class="row">
+								<span>{tr('general.resetLabel')}</span>
+								<button type="button" class="btn danger" onClick={onReset}>
+									{tr('general.resetBtn')}
+								</button>
+							</div>
+						</div>
+					)}
+				</div>
+			</div>
+		</div>
+	);
+}

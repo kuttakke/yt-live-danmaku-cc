@@ -1,0 +1,8 @@
+{
+	"extName": {
+		"message": "YT Live Danmaku CC - YouTube 直播弹幕"
+	},
+	"extDescription": {
+		"message": "支持 CSS 合成层与 Canvas 2D 双引擎的 YouTube 直播及回放弹幕叠加层。"
+	}
+}

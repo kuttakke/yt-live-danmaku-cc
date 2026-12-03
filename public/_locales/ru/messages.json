@@ -1,0 +1,8 @@
+{
+	"extName": {
+		"message": "YT Live Danmaku CC - Бегущий чат YouTube"
+	},
+	"extDescription": {
+		"message": "Оверлей бегущего чата для трансляций и записей YouTube с двумя движками (CSS Compositor + Canvas 2D)."
+	}
+}

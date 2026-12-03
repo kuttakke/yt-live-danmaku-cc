@@ -1,0 +1,8 @@
+{
+	"extName": {
+		"message": "YT Live Danmaku CC"
+	},
+	"extDescription": {
+		"message": "Dual-engine (CSS Compositor + Canvas 2D) danmaku overlay for YouTube Live Chat & Replay."
+	}
+}

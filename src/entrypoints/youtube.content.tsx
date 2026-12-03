@@ -1,0 +1,849 @@
+import { render } from 'preact';
+import { useEffect, useState } from 'preact/hooks';
+import { browser } from 'wxt/browser';
+import { defineContentScript } from 'wxt/utils/define-content-script';
+import { CanvasDanmakuEngine } from '../core/canvasEngine';
+import { configStore } from '../core/configStore';
+import { CssDanmakuEngine } from '../core/cssEngine';
+import type { DanmakuEngine } from '../core/engineTypes';
+import { MessageFilter } from '../core/filter';
+import { parseChatItem } from '../core/parser';
+import { resolveLocale, t } from '../i18n';
+import type { DanmakuConfig, RenderEngineMode } from '../types/config';
+import type { DanmakuMessage } from '../types/danmaku';
+import type { YtLiveChatAction } from '../types/youtube';
+import { CONTEXT_MENU_STYLES, ContextMenu, type ContextMenuState } from '../ui/ContextMenu';
+import { DEV_HUD_STYLES, DevBenchHud } from '../ui/DevBenchHud';
+import { SETTINGS_STYLES, SettingsPanel } from '../ui/SettingsPanel';
+import { STATUS_TOAST_STYLES, StatusToast } from '../ui/StatusToast';
+import {
+	type ChatConnectionStatus,
+	fetchLiveChatStream,
+	fetchReplayChatStream,
+} from '../youtube/chatFetcher';
+import { fetchInnerTube } from '../youtube/innertube';
+import { PipController } from '../youtube/pip';
+import { ReplayActionBuffer } from '../youtube/replayBuffer';
+
+function getCurrentVideoId(): string | null {
+	const url = new URL(location.href);
+	const v = url.searchParams.get('v');
+	if (v) return v;
+	const liveMatch = url.pathname.match(/^\/live\/([a-zA-Z0-9_-]{6,})/);
+	return liveMatch?.[1] ?? null;
+}
+
+function unwrapYtData(ytData: unknown): Record<string, unknown> | null {
+	if (!ytData || typeof ytData !== 'object') return null;
+	const obj = ytData as Record<string, unknown>;
+	if (obj.contents) return obj;
+	if (obj.response && typeof obj.response === 'object') {
+		const inner = obj.response as Record<string, unknown>;
+		if (inner.contents) return inner;
+	}
+	return obj;
+}
+
+function extractVideoIdFromData(ytData: unknown): string | null {
+	const data = unwrapYtData(ytData) as {
+		currentVideoEndpoint?: { watchEndpoint?: { videoId?: string } };
+	} | null;
+	return data?.currentVideoEndpoint?.watchEndpoint?.videoId ?? null;
+}
+
+function matchHotkey(e: KeyboardEvent, combo: string): boolean {
+	if (!combo.trim()) return false;
+	const parts = combo
+		.toLowerCase()
+		.split('+')
+		.map((p) => p.trim());
+	const key = parts.at(-1);
+	if (!key) return false;
+	const wantAlt = parts.includes('alt');
+	const wantCtrl = parts.includes('ctrl') || parts.includes('control');
+	const wantShift = parts.includes('shift');
+	return (
+		e.altKey === wantAlt &&
+		e.ctrlKey === wantCtrl &&
+		e.shiftKey === wantShift &&
+		e.key.toLowerCase() === key
+	);
+}
+
+function extractChatContinuation(
+	ytData: unknown,
+): { continuation: string; isReplay: boolean } | null {
+	const data = unwrapYtData(ytData) as {
+		contents?: {
+			twoColumnWatchNextResults?: {
+				conversationBar?: {
+					liveChatRenderer?: {
+						isReplay?: boolean;
+						continuations?: Array<{
+							reloadContinuationData?: { continuation?: string };
+						}>;
+					};
+				};
+			};
+		};
+	} | null;
+	const renderer = data?.contents?.twoColumnWatchNextResults?.conversationBar?.liveChatRenderer;
+	const continuation = renderer?.continuations?.[0]?.reloadContinuationData?.continuation;
+	if (!continuation) return null;
+	return { continuation, isReplay: Boolean(renderer?.isReplay) };
+}
+
+function findInitialDataInPage(): unknown {
+	const winData = (window as unknown as { ytInitialData?: unknown }).ytInitialData;
+	if (winData) return winData;
+	for (const script of Array.from(document.querySelectorAll('script'))) {
+		const text = script.textContent;
+		if (!text) continue;
+		const marker = text.indexOf('var ytInitialData =');
+		if (marker === -1) continue;
+		const start = text.indexOf('{', marker);
+		const end = text.lastIndexOf('}');
+		if (start === -1 || end <= start) continue;
+		try {
+			return JSON.parse(text.slice(start, end + 1));
+		} catch {
+			// Ignore malformed script tag.
+		}
+	}
+	return null;
+}
+
+export default defineContentScript({
+	matches: ['https://www.youtube.com/*', 'https://m.youtube.com/*'],
+	runAt: 'document_idle',
+	async main() {
+		const initialConfig = await configStore.load();
+		const filter = new MessageFilter(initialConfig.filter);
+		const createEngine = (cfg: DanmakuConfig): DanmakuEngine =>
+			cfg.general.renderEngine === 'canvas'
+				? new CanvasDanmakuEngine(cfg)
+				: new CssDanmakuEngine(cfg);
+		let engineMode: RenderEngineMode = initialConfig.general.renderEngine;
+		let engine: DanmakuEngine = createEngine(initialConfig);
+		const replayBuffer = new ReplayActionBuffer();
+		const pip = new PipController();
+
+		let fetchAbort = new AbortController();
+		let replayTickTimer = 0;
+		let dependentWaitTimer = 0;
+		let lastSeekAt = 0;
+		let currentPlayer: HTMLElement | null = null;
+		let currentVideo: HTMLVideoElement | null = null;
+		let resizeObserver: ResizeObserver | null = null;
+		let openSettingsFn: (() => void) | null = null;
+		let openContextMenuFn: ((state: ContextMenuState) => void) | null = null;
+		let closeContextMenuFn: (() => void) | null = null;
+		let latestStatus: ChatConnectionStatus = { phase: 'idle', updatedAt: Date.now() };
+		let setConnectionStatusFn: ((status: ChatConnectionStatus) => void) | null = null;
+		let modalHostEl: HTMLElement | null = null;
+
+		const syncModalHostParent = () => {
+			if (!modalHostEl || !currentPlayer) return;
+			const doc = currentPlayer.ownerDocument;
+			const target = (doc.fullscreenElement as HTMLElement | null) ?? doc.body;
+			if (target && modalHostEl.parentElement !== target) {
+				target.append(modalHostEl);
+			}
+		};
+
+		const updateStatus = (status: ChatConnectionStatus) => {
+			latestStatus = status;
+			setConnectionStatusFn?.(status);
+		};
+
+		const translateIfNeeded = async (msg: DanmakuMessage): Promise<DanmakuMessage> => {
+			const tl = configStore.current.translation;
+			if (!tl.enabled || !msg.plainText.trim()) return msg;
+			const res = (await browser.runtime.sendMessage({
+				type: 'translate',
+				text: msg.plainText,
+				config: tl,
+			})) as { translated?: string; sourceLang?: string } | null;
+			if (!res?.translated) return msg;
+			if (tl.excludeLangs.includes(res.sourceLang ?? '')) return msg;
+			return {
+				...msg,
+				runs: [{ kind: 'text', text: res.translated }],
+				originalText: msg.plainText,
+				translatedFrom: res.sourceLang,
+			};
+		};
+
+		const dispatchMessage = async (rawMsg: DanmakuMessage) => {
+			const filtered = filter.apply(rawMsg);
+			if (!filtered) return;
+			const cfg = configStore.current;
+			if (cfg.filter.simultaneous === 'merge' && engine.tryMergeDuplicate(filtered)) {
+				return;
+			}
+			if (cfg.translation.enabled && cfg.translation.timing === 'eager') {
+				const translated = await translateIfNeeded(filtered);
+				engine.add(translated);
+				return;
+			}
+			engine.add(filtered);
+			if (cfg.translation.enabled && cfg.translation.timing === 'lazy') {
+				void translateIfNeeded(filtered).then((translated) => {
+					if (translated !== filtered) engine.updateMessage(filtered.id, translated);
+				});
+			}
+		};
+
+		const handleActions = (actions: YtLiveChatAction[]) => {
+			const cfg = configStore.current;
+			if (!cfg.general.enabled || document.visibilityState === 'hidden') return;
+
+			let addedInBatch = 0;
+			for (const action of actions) {
+				if (action.addChatItemAction?.item) {
+					if (
+						cfg.filter.simultaneous === 'first' &&
+						addedInBatch > 0 &&
+						action.addChatItemAction.item.liveChatTextMessageRenderer
+					) {
+						continue;
+					}
+					const parsed = parseChatItem(action.addChatItemAction.item, cfg.visibility);
+					if (parsed) {
+						addedInBatch++;
+						void dispatchMessage(parsed);
+					}
+				} else if (action.markChatItemAsDeletedAction?.targetItemId) {
+					engine.deleteById(action.markChatItemAsDeletedAction.targetItemId);
+				} else if (action.markChatItemsByAuthorAsDeletedAction?.externalChannelId) {
+					engine.deleteByAuthor(action.markChatItemsByAuthorAsDeletedAction.externalChannelId);
+				} else if (
+					action.replaceChatItemAction?.targetItemId &&
+					action.replaceChatItemAction.replacementItem
+				) {
+					engine.deleteById(action.replaceChatItemAction.targetItemId);
+					const parsed = parseChatItem(
+						action.replaceChatItemAction.replacementItem,
+						cfg.visibility,
+					);
+					if (parsed) void dispatchMessage(parsed);
+				}
+			}
+		};
+
+		const syncCanvasSize = () => {
+			if (!currentPlayer) return;
+			const rect = currentPlayer.getBoundingClientRect();
+			engine.resize(rect.width, rect.height);
+			engine.reattach?.();
+			syncModalHostParent();
+		};
+
+		const mountEngineLayer = (player: HTMLElement) => {
+			engine.element.style.cssText = `position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:12;opacity:${configStore.current.appearance.opacity};`;
+			const uiHost = player.querySelector('#yt-cd-ui-host');
+			if (uiHost) {
+				player.insertBefore(engine.element, uiHost);
+			} else {
+				player.append(engine.element);
+			}
+			syncCanvasSize();
+			if (currentVideo) engine.setPaused(currentVideo.paused);
+		};
+
+		const switchRenderEngine = (next: DanmakuConfig) => {
+			if (next.general.renderEngine === engineMode) return;
+			closeContextMenuFn?.();
+			engine.clear();
+			engine.element.remove();
+			engineMode = next.general.renderEngine;
+			engine = createEngine(next);
+			if (currentPlayer) mountEngineLayer(currentPlayer);
+		};
+
+		const stopFetching = () => {
+			fetchAbort.abort();
+			fetchAbort = new AbortController();
+			if (replayTickTimer) {
+				clearInterval(replayTickTimer);
+				replayTickTimer = 0;
+			}
+			if (dependentWaitTimer) {
+				clearTimeout(dependentWaitTimer);
+				dependentWaitTimer = 0;
+			}
+			replayBuffer.clear();
+		};
+
+		const resolveChatContinuation = async (
+			ytData: unknown,
+			videoId: string,
+			signal: AbortSignal,
+		): Promise<{ continuation: string; isReplay: boolean } | null> => {
+			const dataVideoId = extractVideoIdFromData(ytData);
+			if (!dataVideoId || dataVideoId === videoId) {
+				const direct = extractChatContinuation(ytData);
+				if (direct) return direct;
+			}
+
+			// Fallback: query InnerTube /next directly so SPA navigation or script-parse
+			// misses still resolve the live/replay chat continuation reliably.
+			updateStatus({
+				phase: 'connecting',
+				messageKey: 'status.fetchingInfo',
+				updatedAt: Date.now(),
+			});
+			const slowTimer = setTimeout(() => {
+				if (!signal.aborted) {
+					updateStatus({
+						phase: 'slow',
+						messageKey: 'status.fetchingInfoSlow',
+						updatedAt: Date.now(),
+					});
+				}
+			}, 5000);
+
+			try {
+				const nextData = await fetchInnerTube('/youtubei/v1/next', { videoId }, signal);
+				return extractChatContinuation(nextData);
+			} finally {
+				clearTimeout(slowTimer);
+			}
+		};
+
+		const startIndependentFetch = async (ytData?: unknown) => {
+			stopFetching();
+			if (!currentVideo) return;
+			const videoId = getCurrentVideoId();
+			if (!videoId) {
+				updateStatus({ phase: 'idle', updatedAt: Date.now() });
+				return;
+			}
+
+			const signal = fetchAbort.signal;
+			let info: { continuation: string; isReplay: boolean } | null = null;
+			try {
+				info = await resolveChatContinuation(ytData, videoId, signal);
+			} catch (err) {
+				if (signal.aborted) return;
+				const reason = err instanceof Error && err.message ? err.message : t('err.networkError');
+				updateStatus({
+					phase: 'error',
+					messageKey: 'status.fetchInfoFailed',
+					messageParams: { reason },
+					updatedAt: Date.now(),
+				});
+				return;
+			}
+			if (signal.aborted) return;
+
+			if (!info) {
+				updateStatus({
+					phase: 'no_chat',
+					messageKey: 'status.noChat',
+					updatedAt: Date.now(),
+				});
+				return;
+			}
+
+			const kind = info.isReplay ? 'replay' : 'live';
+			const mode = info.isReplay
+				? configStore.current.general.fetchModeReplay
+				: configStore.current.general.fetchModeLive;
+			if (mode !== 'independent') {
+				updateStatus({
+					phase: 'connecting',
+					kind,
+					messageKey: 'status.waitingNativeChat',
+					updatedAt: Date.now(),
+				});
+				dependentWaitTimer = window.setTimeout(() => {
+					if (signal.aborted) return;
+					if (latestStatus.phase !== 'connected') {
+						updateStatus({
+							phase: 'dependent_waiting',
+							kind,
+							messageKey: 'status.dependentHint',
+							updatedAt: Date.now(),
+						});
+					}
+				}, 3500);
+				return;
+			}
+
+			if (info.isReplay) {
+				const video = currentVideo;
+				replayBuffer.updateOffset(
+					Math.max(0, (video.currentTime - configStore.current.general.timeShiftSec) * 1000),
+				);
+				replayTickTimer = window.setInterval(() => {
+					if (video.paused || video.ended) return;
+					const offsetMs = (video.currentTime - configStore.current.general.timeShiftSec) * 1000;
+					const pending = replayBuffer.getPendingActions(offsetMs);
+					if (pending.length > 0) handleActions(pending);
+				}, 200);
+
+				void (async () => {
+					for await (const batch of fetchReplayChatStream(
+						info.continuation,
+						video,
+						() => configStore.current.general.timeShiftSec,
+						signal,
+						updateStatus,
+					)) {
+						replayBuffer.pushActions(batch);
+					}
+				})();
+			} else {
+				void (async () => {
+					let first = true;
+					for await (const batch of fetchLiveChatStream(info.continuation, signal, updateStatus)) {
+						// Skip initial historical burst on live join.
+						if (first) {
+							first = false;
+							continue;
+						}
+						handleActions(batch);
+					}
+				})();
+			}
+		};
+
+		const updatePlayerButtonTitles = (player: HTMLElement | null, cfg: DanmakuConfig) => {
+			if (!player) return;
+			const locale = resolveLocale(cfg.general.language);
+			const toggleBtn = player.querySelector<HTMLButtonElement>('#yt-cd-btn-toggle');
+			if (toggleBtn) {
+				toggleBtn.title = t('player.toggleBtn', { hotkey: cfg.general.hotkeyToggle }, locale);
+			}
+			const settingsBtn = player.querySelector<HTMLButtonElement>('#yt-cd-btn-settings');
+			if (settingsBtn) {
+				settingsBtn.title = t('player.settingsBtn', { hotkey: cfg.general.hotkeySettings }, locale);
+			}
+			const pipBtn = player.querySelector<HTMLButtonElement>('#yt-cd-btn-pip');
+			if (pipBtn) {
+				pipBtn.title = t('player.pipBtn', { hotkey: cfg.general.hotkeyPip }, locale);
+			}
+		};
+
+		const injectPlayerButtons = (player: HTMLElement) => {
+			const controls = player.querySelector('.ytp-right-controls');
+			if (!controls || controls.querySelector('#yt-cd-btn-settings')) return;
+
+			const makeBtn = (id: string, title: string, svgPath: string, onClick: () => void) => {
+				const btn = document.createElement('button');
+				btn.id = id;
+				btn.className = 'ytp-button';
+				btn.title = title;
+				btn.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;';
+				btn.innerHTML = `<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">${svgPath}</svg>`;
+				btn.addEventListener('click', (e) => {
+					e.stopPropagation();
+					onClick();
+				});
+				return btn;
+			};
+
+			const g = configStore.current.general;
+			const locale = resolveLocale(g.language);
+
+			const toggleBtn = makeBtn(
+				'yt-cd-btn-toggle',
+				t('player.toggleBtn', { hotkey: g.hotkeyToggle }, locale),
+				'<path d="M4 6h16v2H4zm4 5h12v2H8zm-4 5h10v2H4z"/>',
+				() => {
+					const next = !configStore.current.general.enabled;
+					void configStore.update('general', { enabled: next });
+					if (!next) engine.clear();
+					toggleBtn.style.opacity = next ? '1' : '0.45';
+				},
+			);
+			toggleBtn.style.opacity = g.enabled ? '1' : '0.45';
+
+			const settingsBtn = makeBtn(
+				'yt-cd-btn-settings',
+				t('player.settingsBtn', { hotkey: g.hotkeySettings }, locale),
+				'<path d="M19.14 12.94a7.43 7.43 0 0 0 .05-.94 7.43 7.43 0 0 0-.05-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.06 7.06 0 0 0-1.63-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.54c-.58.23-1.13.55-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.84a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32a.5.5 0 0 0 .6.22l2.39-.96c.5.39 1.05.71 1.63.94l.36 2.54c.04.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.58-.23 1.13-.55 1.63-.94l2.39.96a.5.5 0 0 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/>',
+				() => openSettingsFn?.(),
+			);
+
+			const pipBtn = makeBtn(
+				'yt-cd-btn-pip',
+				t('player.pipBtn', { hotkey: g.hotkeyPip }, locale),
+				'<path d="M19 7h-8v6h8V7zm2-4H3a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h18a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm0 16H3V5h18v14z"/>',
+				() => {
+					if (currentPlayer) void pip.toggle(currentPlayer, syncCanvasSize);
+				},
+			);
+
+			controls.prepend(toggleBtn, settingsBtn, ...(pip.isSupported ? [pipBtn] : []));
+		};
+
+		const mountUiOverlay = (player: HTMLElement) => {
+			player.querySelector('#yt-cd-ui-host')?.remove();
+			const uiHost = document.createElement('div');
+			uiHost.id = 'yt-cd-ui-host';
+			uiHost.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:2147483640;';
+			const uiShadow = uiHost.attachShadow({ mode: 'open' });
+
+			const uiStyleEl = document.createElement('style');
+			uiStyleEl.textContent = `${STATUS_TOAST_STYLES}\n${import.meta.env.DEV ? DEV_HUD_STYLES : ''}\n.interactive{pointer-events:auto;}`;
+			uiShadow.append(uiStyleEl);
+
+			const uiMountEl = document.createElement('div');
+			uiShadow.append(uiMountEl);
+
+			// Mount SettingsPanel & ContextMenu in a top-level host (document.body / fullscreenElement)
+			// so they escape #movie_player's stacking context and never get overlaid by YouTube's UI.
+			document.querySelector('#yt-cd-modal-host')?.remove();
+			const modalHost = document.createElement('div');
+			modalHost.id = 'yt-cd-modal-host';
+			modalHost.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483645;';
+			const modalShadow = modalHost.attachShadow({ mode: 'open' });
+
+			const modalStyleEl = document.createElement('style');
+			modalStyleEl.textContent = `${SETTINGS_STYLES}\n${CONTEXT_MENU_STYLES}\n.interactive{pointer-events:auto;}`;
+			modalShadow.append(modalStyleEl);
+
+			const modalMountEl = document.createElement('div');
+			modalShadow.append(modalMountEl);
+			modalHostEl = modalHost;
+
+			function PlayerHudApp() {
+				const [cfg, setCfg] = useState<DanmakuConfig>(configStore.current);
+				const [connStatus, setConnStatus] = useState<ChatConnectionStatus>(latestStatus);
+
+				useEffect(() => {
+					const prevCb = setConnectionStatusFn;
+					setConnectionStatusFn = (s) => {
+						setConnStatus(s);
+						prevCb?.(s);
+					};
+					const unsub = configStore.subscribe((next) => setCfg(next));
+					return () => unsub();
+				}, []);
+
+				return (
+					<div class="interactive">
+						{import.meta.env.DEV && (
+							<DevBenchHud
+								engine={engine}
+								onInjectStress={(msgs) => {
+									for (const m of msgs) void dispatchMessage(m);
+								}}
+							/>
+						)}
+						{cfg.general.enabled && (
+							<StatusToast
+								status={connStatus}
+								locale={resolveLocale(cfg.general.language)}
+								onRetry={() => void startIndependentFetch(undefined)}
+								onSwitchIndependent={() => {
+									void configStore
+										.update('general', {
+											fetchModeLive: 'independent',
+											fetchModeReplay: 'independent',
+										})
+										.then(() => startIndependentFetch(undefined));
+								}}
+							/>
+						)}
+					</div>
+				);
+			}
+
+			function ModalApp() {
+				const [cfg, setCfg] = useState<DanmakuConfig>(configStore.current);
+				const [settingsOpen, setSettingsOpen] = useState(false);
+				const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
+				const [connStatus, setConnStatus] = useState<ChatConnectionStatus>(latestStatus);
+
+				const openMenu = (next: ContextMenuState) => {
+					setCtxMenu((prev) => {
+						if (prev && prev.item !== next.item) {
+							engine.setItemPaused(prev.item, false);
+						}
+						engine.setItemPaused(next.item, true);
+						return next;
+					});
+				};
+
+				const closeMenu = () => {
+					setCtxMenu((prev) => {
+						if (prev) engine.setItemPaused(prev.item, false);
+						return null;
+					});
+				};
+
+				useEffect(() => {
+					openSettingsFn = () => {
+						syncModalHostParent();
+						setSettingsOpen((v) => !v);
+					};
+					openContextMenuFn = (next) => {
+						syncModalHostParent();
+						openMenu(next);
+					};
+					closeContextMenuFn = closeMenu;
+					const prevCb = setConnectionStatusFn;
+					setConnectionStatusFn = (s) => {
+						setConnStatus(s);
+						prevCb?.(s);
+					};
+					const unsub = configStore.subscribe((next) => {
+						setCfg(next);
+						filter.updateConfig(next.filter);
+						updatePlayerButtonTitles(currentPlayer, next);
+						if (next.general.renderEngine !== engineMode) {
+							switchRenderEngine(next);
+						} else {
+							engine.updateConfig(next);
+						}
+					});
+					const onOutsidePointerDown = (e: PointerEvent) => {
+						const path = e.composedPath();
+						const insideMenu = path.some(
+							(node) => node instanceof HTMLElement && node.classList.contains('ctx-menu'),
+						);
+						if (!insideMenu) closeMenu();
+					};
+					window.addEventListener('pointerdown', onOutsidePointerDown, true);
+					document.addEventListener('fullscreenchange', syncModalHostParent);
+					return () => {
+						unsub();
+						window.removeEventListener('pointerdown', onOutsidePointerDown, true);
+						document.removeEventListener('fullscreenchange', syncModalHostParent);
+					};
+				}, []);
+
+				return (
+					<div class="interactive">
+						{settingsOpen && (
+							<SettingsPanel
+								config={cfg}
+								connectionStatus={connStatus}
+								onUpdate={(section, patch) => void configStore.update(section, patch)}
+								onReset={() => void configStore.reset()}
+								onClose={() => setSettingsOpen(false)}
+								onClearScreen={() => engine.clear()}
+								onSendTestDanmaku={() => {
+									const ts = Date.now();
+									const locale = resolveLocale(configStore.current.general.language);
+									const normalText = t('test.normalText', undefined, locale);
+									const memberText = t('test.memberText', undefined, locale);
+									const scText = t('test.scText', undefined, locale);
+									const samples: DanmakuMessage[] = [
+										{
+											id: `test-normal-${ts}`,
+											kind: 'text',
+											role: 'normal',
+											authorId: 'ytcd_test',
+											authorName: t('test.normalAuthor', undefined, locale),
+											runs: [{ kind: 'text', text: normalText }],
+											plainText: normalText,
+										},
+										{
+											id: `test-member-${ts}`,
+											kind: 'text',
+											role: 'member',
+											authorId: 'ytcd_test_member',
+											authorName: t('test.memberAuthor', undefined, locale),
+											runs: [{ kind: 'text', text: memberText }],
+											plainText: memberText,
+										},
+										{
+											id: `test-sc-${ts}`,
+											kind: 'paid_message',
+											role: 'normal',
+											authorId: 'ytcd_test_sc',
+											authorName: 'Supporter',
+											runs: [{ kind: 'text', text: scText }],
+											plainText: scText,
+											badgeText: '¥100',
+											headerBg: '#1565c0',
+											bodyBg: '#1e88e5',
+										},
+									];
+									for (const msg of samples) engine.add(msg);
+								}}
+								onRetryConnection={() => void startIndependentFetch(undefined)}
+							/>
+						)}
+						<ContextMenu
+							state={ctxMenu}
+							locale={resolveLocale(cfg.general.language)}
+							onResume={(item) => engine.setItemPaused(item, false)}
+							onMuteAuthor={(authorId) => {
+								const next = [...new Set([...configStore.current.filter.mutedAuthors, authorId])];
+								void configStore.update('filter', { mutedAuthors: next });
+								engine.deleteByAuthor(authorId);
+							}}
+							onMuteText={(text) => {
+								const next = [...new Set([...configStore.current.filter.mutedWords, text])];
+								const mutedMode =
+									configStore.current.filter.mutedMode === 'off'
+										? 'hide'
+										: configStore.current.filter.mutedMode;
+								void configStore.update('filter', { mutedWords: next, mutedMode });
+								if (mutedMode === 'hide' && ctxMenu?.item) {
+									engine.deleteById(ctxMenu.item.message.id);
+								}
+							}}
+							onClose={closeMenu}
+						/>
+					</div>
+				);
+			}
+
+			render(<PlayerHudApp />, uiMountEl);
+			render(<ModalApp />, modalMountEl);
+			player.append(uiHost);
+			syncModalHostParent();
+		};
+
+		const attachToPlayer = (ytData?: unknown) => {
+			const player = document.querySelector<HTMLElement>('#movie_player');
+			const video = player?.querySelector<HTMLVideoElement>('video');
+			if (!player || !video) return;
+
+			if (currentPlayer !== player) {
+				currentPlayer = player;
+				currentVideo = video;
+
+				mountEngineLayer(player);
+
+				resizeObserver?.disconnect();
+				resizeObserver = new ResizeObserver(() => syncCanvasSize());
+				resizeObserver.observe(player);
+
+				video.addEventListener('pause', () => engine.setPaused(true));
+				video.addEventListener('play', () => engine.setPaused(false));
+				video.addEventListener('seeked', () => {
+					lastSeekAt = Date.now();
+					closeContextMenuFn?.();
+					replayBuffer.updateOffset(
+						Math.max(0, (video.currentTime - configStore.current.general.timeShiftSec) * 1000),
+					);
+					engine.clear();
+				});
+
+				injectPlayerButtons(player);
+				mountUiOverlay(player);
+			}
+
+			void startIndependentFetch(ytData);
+		};
+
+		// Capture-phase contextmenu interception so YouTube's player context menu
+		// never fires or overlaps when right-clicking a danmaku.
+		document.addEventListener(
+			'contextmenu',
+			(e) => {
+				if (!currentPlayer) return;
+				const target = e.target as Node | null;
+				if (!target || !currentPlayer.contains(target)) return;
+				if (
+					target instanceof HTMLElement &&
+					(target.closest('#yt-cd-ui-host') || target.closest('#yt-cd-modal-host'))
+				)
+					return;
+
+				if (
+					!configStore.current.general.enabled ||
+					!configStore.current.general.pauseOnRightClick
+				) {
+					closeContextMenuFn?.();
+					return;
+				}
+				const rect = engine.element.getBoundingClientRect();
+				const hit = engine.hitTest(e.clientX - rect.left, e.clientY - rect.top);
+				if (!hit) {
+					closeContextMenuFn?.();
+					return;
+				}
+				e.preventDefault();
+				e.stopPropagation();
+				e.stopImmediatePropagation();
+				const ytMenu = currentPlayer.querySelector<HTMLElement>('.ytp-contextmenu');
+				if (ytMenu) ytMenu.style.display = 'none';
+				openContextMenuFn?.({ x: e.clientX, y: e.clientY, item: hit });
+			},
+			{ capture: true },
+		);
+
+		// Listen to dependent-mode chatframe forwards
+		const nonceReply = (await browser.runtime.sendMessage({ type: 'getNonce' })) as
+			| { nonce?: string }
+			| undefined;
+		if (nonceReply?.nonce) {
+			document.addEventListener(`ytcd-action:${nonceReply.nonce}`, (e) => {
+				const actions = (e as CustomEvent<YtLiveChatAction[]>).detail;
+				if (Array.isArray(actions)) {
+					if (dependentWaitTimer) {
+						clearTimeout(dependentWaitTimer);
+						dependentWaitTimer = 0;
+					}
+					if (latestStatus.phase !== 'connected') {
+						updateStatus({
+							phase: 'connected',
+							kind: latestStatus.kind,
+							messageKey: 'status.connectedNativeChat',
+							updatedAt: Date.now(),
+						});
+					}
+					// Skip historical backfill burst emitted by YouTube's native replay chat iframe right after seeking.
+					if (Date.now() - lastSeekAt < 2000 && actions.length > 8) return;
+					handleActions(actions);
+				}
+			});
+		}
+
+		// Hotkeys
+		document.addEventListener('keydown', (e) => {
+			if (e.key === 'Escape') {
+				closeContextMenuFn?.();
+				return;
+			}
+			if (e.repeat) return;
+			const tag = (e.target as HTMLElement | null)?.tagName;
+			if (
+				tag === 'INPUT' ||
+				tag === 'TEXTAREA' ||
+				(e.target as HTMLElement | null)?.isContentEditable
+			)
+				return;
+			const g = configStore.current.general;
+			if (matchHotkey(e, g.hotkeyToggle)) {
+				const next = !g.enabled;
+				void configStore.update('general', { enabled: next });
+				if (!next) engine.clear();
+			} else if (matchHotkey(e, g.hotkeySettings)) {
+				openSettingsFn?.();
+			} else if (matchHotkey(e, g.hotkeyPip) && currentPlayer) {
+				void pip.toggle(currentPlayer, syncCanvasSize);
+			}
+		});
+
+		// YouTube SPA navigation lifecycle
+		window.addEventListener('yt-navigate-start', () => {
+			closeContextMenuFn?.();
+			stopFetching();
+			engine.clear();
+			updateStatus({ phase: 'idle', updatedAt: Date.now() });
+		});
+		window.addEventListener('yt-navigate-finish', (e) => {
+			const detail = (e as CustomEvent<{ response?: unknown }>).detail;
+			attachToPlayer(detail?.response ?? findInitialDataInPage());
+		});
+
+		// Initial attach (with short retry if YouTube player is still hydrating)
+		const tryInitialAttach = (attempts = 0) => {
+			if (document.querySelector('#movie_player video')) {
+				attachToPlayer(findInitialDataInPage());
+			} else if (attempts < 20) {
+				setTimeout(() => tryInitialAttach(attempts + 1), 500);
+			}
+		};
+		tryInitialAttach();
+	},
+});
