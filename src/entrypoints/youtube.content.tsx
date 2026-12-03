@@ -9,7 +9,7 @@ import type { DanmakuEngine } from '../core/engineTypes';
 import { MessageFilter } from '../core/filter';
 import { parseChatItem } from '../core/parser';
 import { resolveLocale, t } from '../i18n';
-import type { DanmakuConfig, RenderEngineMode } from '../types/config';
+import type { DanmakuConfig, FetchMode, RenderEngineMode } from '../types/config';
 import type { DanmakuMessage } from '../types/danmaku';
 import type { YtLiveChatAction } from '../types/youtube';
 import { CONTEXT_MENU_STYLES, ContextMenu, type ContextMenuState } from '../ui/ContextMenu';
@@ -114,7 +114,7 @@ function findInitialDataInPage(): unknown {
 }
 
 export default defineContentScript({
-	matches: ['https://www.youtube.com/*', 'https://m.youtube.com/*'],
+	matches: ['https://www.youtube.com/*'],
 	runAt: 'document_idle',
 	async main() {
 		const initialConfig = await configStore.load();
@@ -129,6 +129,10 @@ export default defineContentScript({
 		const pip = new PipController();
 
 		let fetchAbort = new AbortController();
+		let videoSessionId = 0;
+		let activeFetchMode: FetchMode | null = null;
+		let prevFetchModeLive: FetchMode = initialConfig.general.fetchModeLive;
+		let prevFetchModeReplay: FetchMode = initialConfig.general.fetchModeReplay;
 		let replayTickTimer = 0;
 		let dependentWaitTimer = 0;
 		let lastSeekAt = 0;
@@ -136,10 +140,11 @@ export default defineContentScript({
 		let currentVideo: HTMLVideoElement | null = null;
 		let resizeObserver: ResizeObserver | null = null;
 		let openSettingsFn: (() => void) | null = null;
+		let closeSettingsFn: (() => void) | null = null;
 		let openContextMenuFn: ((state: ContextMenuState) => void) | null = null;
 		let closeContextMenuFn: (() => void) | null = null;
 		let latestStatus: ChatConnectionStatus = { phase: 'idle', updatedAt: Date.now() };
-		let setConnectionStatusFn: ((status: ChatConnectionStatus) => void) | null = null;
+		const statusListeners = new Set<(status: ChatConnectionStatus) => void>();
 		let modalHostEl: HTMLElement | null = null;
 
 		const syncModalHostParent = () => {
@@ -153,19 +158,39 @@ export default defineContentScript({
 
 		const updateStatus = (status: ChatConnectionStatus) => {
 			latestStatus = status;
-			setConnectionStatusFn?.(status);
+			for (const listener of statusListeners) {
+				listener(status);
+			}
+		};
+
+		const isSameLanguage = (sourceLang: string | undefined, targetLang: string): boolean => {
+			if (!sourceLang || sourceLang === 'auto') return false;
+			const src = sourceLang.toLowerCase();
+			const dst = targetLang.toLowerCase();
+			return src === dst || src.split('-')[0] === dst.split('-')[0];
 		};
 
 		const translateIfNeeded = async (msg: DanmakuMessage): Promise<DanmakuMessage> => {
 			const tl = configStore.current.translation;
 			if (!tl.enabled || !msg.plainText.trim()) return msg;
-			const res = (await browser.runtime.sendMessage({
-				type: 'translate',
-				text: msg.plainText,
-				config: tl,
-			})) as { translated?: string; sourceLang?: string } | null;
+			let res: { translated?: string; sourceLang?: string } | null = null;
+			try {
+				res = (await browser.runtime.sendMessage({
+					type: 'translate',
+					text: msg.plainText,
+					config: tl,
+				})) as { translated?: string; sourceLang?: string } | null;
+			} catch {
+				return msg;
+			}
 			if (!res?.translated) return msg;
-			if (tl.excludeLangs.includes(res.sourceLang ?? '')) return msg;
+			if (isSameLanguage(res.sourceLang, tl.targetLang)) return msg;
+			if (
+				res.sourceLang &&
+				tl.excludeLangs.some((l) => l.toLowerCase() === res.sourceLang?.toLowerCase())
+			) {
+				return msg;
+			}
 			return {
 				...msg,
 				runs: [{ kind: 'text', text: res.translated }],
@@ -175,20 +200,24 @@ export default defineContentScript({
 		};
 
 		const dispatchMessage = async (rawMsg: DanmakuMessage) => {
+			const session = videoSessionId;
 			const filtered = filter.apply(rawMsg);
 			if (!filtered) return;
 			const cfg = configStore.current;
+			if (!cfg.general.enabled) return;
 			if (cfg.filter.simultaneous === 'merge' && engine.tryMergeDuplicate(filtered)) {
 				return;
 			}
 			if (cfg.translation.enabled && cfg.translation.timing === 'eager') {
 				const translated = await translateIfNeeded(filtered);
+				if (session !== videoSessionId || !configStore.current.general.enabled) return;
 				engine.add(translated);
 				return;
 			}
 			engine.add(filtered);
 			if (cfg.translation.enabled && cfg.translation.timing === 'lazy') {
 				void translateIfNeeded(filtered).then((translated) => {
+					if (session !== videoSessionId) return;
 					if (translated !== filtered) engine.updateMessage(filtered.id, translated);
 				});
 			}
@@ -262,6 +291,8 @@ export default defineContentScript({
 		};
 
 		const stopFetching = () => {
+			videoSessionId++;
+			activeFetchMode = null;
 			fetchAbort.abort();
 			fetchAbort = new AbortController();
 			if (replayTickTimer) {
@@ -350,6 +381,7 @@ export default defineContentScript({
 			const mode = info.isReplay
 				? configStore.current.general.fetchModeReplay
 				: configStore.current.general.fetchModeLive;
+			activeFetchMode = mode;
 			if (mode !== 'independent') {
 				updateStatus({
 					phase: 'connecting',
@@ -397,7 +429,12 @@ export default defineContentScript({
 			} else {
 				void (async () => {
 					let first = true;
-					for await (const batch of fetchLiveChatStream(info.continuation, signal, updateStatus)) {
+					for await (const batch of fetchLiveChatStream(
+						info.continuation,
+						signal,
+						updateStatus,
+						() => !configStore.current.general.enabled || document.visibilityState === 'hidden',
+					)) {
 						// Skip initial historical burst on live join.
 						if (first) {
 							first = false;
@@ -415,6 +452,7 @@ export default defineContentScript({
 			const toggleBtn = player.querySelector<HTMLButtonElement>('#yt-cd-btn-toggle');
 			if (toggleBtn) {
 				toggleBtn.title = t('player.toggleBtn', { hotkey: cfg.general.hotkeyToggle }, locale);
+				toggleBtn.style.opacity = cfg.general.enabled ? '1' : '0.45';
 			}
 			const settingsBtn = player.querySelector<HTMLButtonElement>('#yt-cd-btn-settings');
 			if (settingsBtn) {
@@ -424,6 +462,87 @@ export default defineContentScript({
 			if (pipBtn) {
 				pipBtn.title = t('player.pipBtn', { hotkey: cfg.general.hotkeyPip }, locale);
 			}
+		};
+
+		const handleContextMenu = (e: MouseEvent) => {
+			if (!currentPlayer) return;
+			const target = e.target as Node | null;
+			if (!target || !currentPlayer.contains(target)) return;
+			const targetEl = target as Element;
+			if (
+				typeof targetEl.closest === 'function' &&
+				(targetEl.closest('#yt-cd-ui-host') || targetEl.closest('#yt-cd-modal-host'))
+			)
+				return;
+
+			if (!configStore.current.general.enabled || !configStore.current.general.pauseOnRightClick) {
+				closeContextMenuFn?.();
+				return;
+			}
+			const rect = engine.element.getBoundingClientRect();
+			const hit = engine.hitTest(e.clientX - rect.left, e.clientY - rect.top);
+			if (!hit) {
+				closeContextMenuFn?.();
+				return;
+			}
+			e.preventDefault();
+			e.stopPropagation();
+			e.stopImmediatePropagation();
+			const ytMenu = currentPlayer.querySelector<HTMLElement>('.ytp-contextmenu');
+			if (ytMenu) ytMenu.style.display = 'none';
+			const view = e.view ?? window;
+			openContextMenuFn?.({
+				x: e.clientX,
+				y: e.clientY,
+				item: hit,
+				viewportWidth: view.innerWidth,
+				viewportHeight: view.innerHeight,
+			});
+		};
+
+		const handleOutsidePointerDown = (e: PointerEvent) => {
+			const path = e.composedPath();
+			const insideMenu = path.some(
+				(node) =>
+					Boolean(node) &&
+					typeof (node as Element).classList?.contains === 'function' &&
+					(node as Element).classList.contains('ctx-menu'),
+			);
+			if (!insideMenu) closeContextMenuFn?.();
+		};
+
+		const handleKeyDown = (e: KeyboardEvent) => {
+			if (e.key === 'Escape') {
+				closeContextMenuFn?.();
+				closeSettingsFn?.();
+				return;
+			}
+			if (e.repeat) return;
+			const tag = (e.target as HTMLElement | null)?.tagName;
+			if (
+				tag === 'INPUT' ||
+				tag === 'TEXTAREA' ||
+				(e.target as HTMLElement | null)?.isContentEditable
+			)
+				return;
+			const g = configStore.current.general;
+			if (matchHotkey(e, g.hotkeyToggle)) {
+				const next = !g.enabled;
+				void configStore.update('general', { enabled: next });
+			} else if (matchHotkey(e, g.hotkeySettings)) {
+				openSettingsFn?.();
+			} else if (matchHotkey(e, g.hotkeyPip) && currentPlayer) {
+				togglePip();
+			}
+		};
+
+		const togglePip = () => {
+			if (!currentPlayer) return;
+			void pip.toggle(currentPlayer, syncCanvasSize, (pipWin) => {
+				pipWin.document.addEventListener('contextmenu', handleContextMenu, { capture: true });
+				pipWin.document.addEventListener('keydown', handleKeyDown);
+				pipWin.addEventListener('pointerdown', handleOutsidePointerDown, true);
+			});
 		};
 
 		const injectPlayerButtons = (player: HTMLElement) => {
@@ -454,8 +573,6 @@ export default defineContentScript({
 				() => {
 					const next = !configStore.current.general.enabled;
 					void configStore.update('general', { enabled: next });
-					if (!next) engine.clear();
-					toggleBtn.style.opacity = next ? '1' : '0.45';
 				},
 			);
 			toggleBtn.style.opacity = g.enabled ? '1' : '0.45';
@@ -471,9 +588,7 @@ export default defineContentScript({
 				'yt-cd-btn-pip',
 				t('player.pipBtn', { hotkey: g.hotkeyPip }, locale),
 				'<path d="M19 7h-8v6h8V7zm2-4H3a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h18a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm0 16H3V5h18v14z"/>',
-				() => {
-					if (currentPlayer) void pip.toggle(currentPlayer, syncCanvasSize);
-				},
+				() => togglePip(),
 			);
 
 			controls.prepend(toggleBtn, settingsBtn, ...(pip.isSupported ? [pipBtn] : []));
@@ -514,13 +629,12 @@ export default defineContentScript({
 				const [connStatus, setConnStatus] = useState<ChatConnectionStatus>(latestStatus);
 
 				useEffect(() => {
-					const prevCb = setConnectionStatusFn;
-					setConnectionStatusFn = (s) => {
-						setConnStatus(s);
-						prevCb?.(s);
-					};
+					statusListeners.add(setConnStatus);
 					const unsub = configStore.subscribe((next) => setCfg(next));
-					return () => unsub();
+					return () => {
+						statusListeners.delete(setConnStatus);
+						unsub();
+					};
 				}, []);
 
 				return (
@@ -539,12 +653,10 @@ export default defineContentScript({
 								locale={resolveLocale(cfg.general.language)}
 								onRetry={() => void startIndependentFetch(undefined)}
 								onSwitchIndependent={() => {
-									void configStore
-										.update('general', {
-											fetchModeLive: 'independent',
-											fetchModeReplay: 'independent',
-										})
-										.then(() => startIndependentFetch(undefined));
+									void configStore.update('general', {
+										fetchModeLive: 'independent',
+										fetchModeReplay: 'independent',
+									});
 								}}
 							/>
 						)}
@@ -580,38 +692,40 @@ export default defineContentScript({
 						syncModalHostParent();
 						setSettingsOpen((v) => !v);
 					};
+					closeSettingsFn = () => setSettingsOpen(false);
 					openContextMenuFn = (next) => {
 						syncModalHostParent();
 						openMenu(next);
 					};
 					closeContextMenuFn = closeMenu;
-					const prevCb = setConnectionStatusFn;
-					setConnectionStatusFn = (s) => {
-						setConnStatus(s);
-						prevCb?.(s);
-					};
+					statusListeners.add(setConnStatus);
 					const unsub = configStore.subscribe((next) => {
 						setCfg(next);
 						filter.updateConfig(next.filter);
 						updatePlayerButtonTitles(currentPlayer, next);
+						if (!next.general.enabled) {
+							engine.clear();
+						}
 						if (next.general.renderEngine !== engineMode) {
 							switchRenderEngine(next);
 						} else {
 							engine.updateConfig(next);
 						}
+						const fetchModeChanged =
+							next.general.fetchModeLive !== prevFetchModeLive ||
+							next.general.fetchModeReplay !== prevFetchModeReplay;
+						prevFetchModeLive = next.general.fetchModeLive;
+						prevFetchModeReplay = next.general.fetchModeReplay;
+						if (fetchModeChanged && currentVideo) {
+							void startIndependentFetch(undefined);
+						}
 					});
-					const onOutsidePointerDown = (e: PointerEvent) => {
-						const path = e.composedPath();
-						const insideMenu = path.some(
-							(node) => node instanceof HTMLElement && node.classList.contains('ctx-menu'),
-						);
-						if (!insideMenu) closeMenu();
-					};
-					window.addEventListener('pointerdown', onOutsidePointerDown, true);
+					window.addEventListener('pointerdown', handleOutsidePointerDown, true);
 					document.addEventListener('fullscreenchange', syncModalHostParent);
 					return () => {
+						statusListeners.delete(setConnStatus);
 						unsub();
-						window.removeEventListener('pointerdown', onOutsidePointerDown, true);
+						window.removeEventListener('pointerdown', handleOutsidePointerDown, true);
 						document.removeEventListener('fullscreenchange', syncModalHostParent);
 					};
 				}, []);
@@ -736,47 +850,20 @@ export default defineContentScript({
 
 		// Capture-phase contextmenu interception so YouTube's player context menu
 		// never fires or overlaps when right-clicking a danmaku.
-		document.addEventListener(
-			'contextmenu',
-			(e) => {
-				if (!currentPlayer) return;
-				const target = e.target as Node | null;
-				if (!target || !currentPlayer.contains(target)) return;
-				if (
-					target instanceof HTMLElement &&
-					(target.closest('#yt-cd-ui-host') || target.closest('#yt-cd-modal-host'))
-				)
-					return;
-
-				if (
-					!configStore.current.general.enabled ||
-					!configStore.current.general.pauseOnRightClick
-				) {
-					closeContextMenuFn?.();
-					return;
-				}
-				const rect = engine.element.getBoundingClientRect();
-				const hit = engine.hitTest(e.clientX - rect.left, e.clientY - rect.top);
-				if (!hit) {
-					closeContextMenuFn?.();
-					return;
-				}
-				e.preventDefault();
-				e.stopPropagation();
-				e.stopImmediatePropagation();
-				const ytMenu = currentPlayer.querySelector<HTMLElement>('.ytp-contextmenu');
-				if (ytMenu) ytMenu.style.display = 'none';
-				openContextMenuFn?.({ x: e.clientX, y: e.clientY, item: hit });
-			},
-			{ capture: true },
-		);
+		document.addEventListener('contextmenu', handleContextMenu, { capture: true });
 
 		// Listen to dependent-mode chatframe forwards
-		const nonceReply = (await browser.runtime.sendMessage({ type: 'getNonce' })) as
-			| { nonce?: string }
-			| undefined;
+		let nonceReply: { nonce?: string } | undefined;
+		try {
+			nonceReply = (await browser.runtime.sendMessage({ type: 'getNonce' })) as
+				| { nonce?: string }
+				| undefined;
+		} catch {
+			nonceReply = undefined;
+		}
 		if (nonceReply?.nonce) {
 			document.addEventListener(`ytcd-action:${nonceReply.nonce}`, (e) => {
+				if (activeFetchMode !== 'dependent') return;
 				const actions = (e as CustomEvent<YtLiveChatAction[]>).detail;
 				if (Array.isArray(actions)) {
 					if (dependentWaitTimer) {
@@ -799,30 +886,7 @@ export default defineContentScript({
 		}
 
 		// Hotkeys
-		document.addEventListener('keydown', (e) => {
-			if (e.key === 'Escape') {
-				closeContextMenuFn?.();
-				return;
-			}
-			if (e.repeat) return;
-			const tag = (e.target as HTMLElement | null)?.tagName;
-			if (
-				tag === 'INPUT' ||
-				tag === 'TEXTAREA' ||
-				(e.target as HTMLElement | null)?.isContentEditable
-			)
-				return;
-			const g = configStore.current.general;
-			if (matchHotkey(e, g.hotkeyToggle)) {
-				const next = !g.enabled;
-				void configStore.update('general', { enabled: next });
-				if (!next) engine.clear();
-			} else if (matchHotkey(e, g.hotkeySettings)) {
-				openSettingsFn?.();
-			} else if (matchHotkey(e, g.hotkeyPip) && currentPlayer) {
-				void pip.toggle(currentPlayer, syncCanvasSize);
-			}
-		});
+		document.addEventListener('keydown', handleKeyDown);
 
 		// YouTube SPA navigation lifecycle
 		window.addEventListener('yt-navigate-start', () => {

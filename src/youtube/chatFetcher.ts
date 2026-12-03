@@ -84,6 +84,7 @@ export async function* fetchLiveChatStream(
 	initialContinuation: string,
 	signal: AbortSignal,
 	onStatus?: ChatStatusCallback,
+	shouldPause?: () => boolean,
 ): AsyncGenerator<YtLiveChatAction[]> {
 	let continuation: string | undefined = initialContinuation;
 	let consecutiveErrors = 0;
@@ -115,6 +116,10 @@ export async function* fetchLiveChatStream(
 
 	try {
 		while (!signal.aborted && continuation) {
+			if (hasConnected && shouldPause?.()) {
+				await sleep(1000, signal);
+				continue;
+			}
 			try {
 				const json: ContinuationResponse = await fetchInnerTube<ContinuationResponse>(
 					'/youtubei/v1/live_chat/get_live_chat',

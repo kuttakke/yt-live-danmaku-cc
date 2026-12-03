@@ -57,4 +57,25 @@ describe('ReplayActionBuffer', () => {
 		expect(afterSeek).toHaveLength(1);
 		expect(afterSeek[0]?.markChatItemAsDeletedAction?.targetItemId).toBe('afterSeek');
 	});
+
+	it('evicts old entries behind cursor to keep memory bounded', () => {
+		const buf = new ReplayActionBuffer();
+		buf.pushActions([
+			{
+				replayChatItemAction: {
+					videoOffsetTimeMsec: '1000',
+					actions: [{ markChatItemAsDeletedAction: { targetItemId: 'old' } }],
+				},
+			},
+			{
+				replayChatItemAction: {
+					videoOffsetTimeMsec: '120000',
+					actions: [{ markChatItemAsDeletedAction: { targetItemId: 'recent' } }],
+				},
+			},
+		]);
+		expect(buf.size).toBe(2);
+		buf.getPendingActions(119000);
+		expect(buf.size).toBe(1);
+	});
 });

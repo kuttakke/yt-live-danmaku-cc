@@ -12,7 +12,7 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
 	if (!target || typeof (target as Element).closest !== 'function') return false;
 	return Boolean(
 		(target as Element).closest(
-			'#yt-cd-ui-host, .ytp-chrome-bottom, .ytp-chrome-top, .ytp-popup, button, a, input, select, textarea, [role="slider"]',
+			'#yt-cd-ui-host, #yt-cd-modal-host, .ytp-chrome-bottom, .ytp-chrome-top, .ytp-popup, button, a, input, select, textarea, [role="slider"]',
 		),
 	);
 }
@@ -30,7 +30,11 @@ export class PipController {
 		return Boolean(getDocPip()?.window);
 	}
 
-	async toggle(player: HTMLElement, onResize?: () => void): Promise<void> {
+	async toggle(
+		player: HTMLElement,
+		onResize?: () => void,
+		onWindowOpen?: (pipWin: Window) => void,
+	): Promise<void> {
 		const docPip = getDocPip();
 		if (!docPip) return;
 
@@ -107,16 +111,25 @@ export class PipController {
 
 		pipWin.addEventListener('resize', () => this.#onResize?.());
 		pipWin.addEventListener('pagehide', () => this.#restore(), { once: true });
+		onWindowOpen?.(pipWin);
 		this.#onResize?.();
 	}
 
 	#restore(): void {
+		const onResize = this.#onResize;
 		if (this.#player && this.#placeholder?.parentNode) {
 			this.#placeholder.parentNode.insertBefore(this.#player, this.#placeholder);
 			this.#placeholder.remove();
 		}
 		this.#placeholder = null;
 		this.#player = null;
-		this.#onResize?.();
+
+		const notifyLayout = () => {
+			window.dispatchEvent(new Event('resize'));
+			onResize?.();
+		};
+		notifyLayout();
+		requestAnimationFrame(() => notifyLayout());
+		setTimeout(() => notifyLayout(), 120);
 	}
 }

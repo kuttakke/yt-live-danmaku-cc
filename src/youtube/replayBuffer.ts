@@ -12,6 +12,8 @@ function lowerBound(arr: number[], target: number): number {
 }
 
 const MAX_STEP_MS = 5000;
+const EVICT_BEHIND_MS = 60_000;
+const MAX_BUFFERED_TIMESTAMPS = 6000;
 
 export class ReplayActionBuffer {
 	#map = new Map<number, YtLiveChatAction[]>();
@@ -23,7 +25,6 @@ export class ReplayActionBuffer {
 	}
 
 	pushActions(rawActions: YtReplayChatItemAction[]): void {
-		let needsSort = false;
 		for (const entry of rawActions) {
 			const replay = entry.replayChatItemAction;
 			if (!replay?.actions?.length) continue;
@@ -33,14 +34,17 @@ export class ReplayActionBuffer {
 			if (!list) {
 				list = [];
 				this.#map.set(time, list);
-				this.#sortedTimes.push(time);
-				needsSort = true;
+				const len = this.#sortedTimes.length;
+				if (len === 0 || (this.#sortedTimes[len - 1] ?? -Infinity) < time) {
+					this.#sortedTimes.push(time);
+				} else {
+					const idx = lowerBound(this.#sortedTimes, time);
+					this.#sortedTimes.splice(idx, 0, time);
+				}
 			}
 			list.push(...replay.actions);
 		}
-		if (needsSort) {
-			this.#sortedTimes.sort((a, b) => a - b);
-		}
+		this.#evictOverflow();
 	}
 
 	getPendingActions(currentOffsetMs: number): YtLiveChatAction[] {
@@ -48,6 +52,7 @@ export class ReplayActionBuffer {
 		// accumulated historical messages all at once.
 		if (currentOffsetMs < this.#lastOffset || currentOffsetMs - this.#lastOffset > MAX_STEP_MS) {
 			this.#lastOffset = currentOffsetMs;
+			this.#evictBefore(currentOffsetMs - EVICT_BEHIND_MS);
 			return [];
 		}
 		const from = this.#lastOffset + 1;
@@ -65,6 +70,7 @@ export class ReplayActionBuffer {
 			if (actions) result.push(...actions);
 		}
 		this.#lastOffset = currentOffsetMs;
+		this.#evictBefore(currentOffsetMs - EVICT_BEHIND_MS);
 		return result;
 	}
 
@@ -76,5 +82,24 @@ export class ReplayActionBuffer {
 		this.#map.clear();
 		this.#sortedTimes.length = 0;
 		this.#lastOffset = 0;
+	}
+
+	#evictBefore(cutoffMs: number): void {
+		if (cutoffMs <= 0 || this.#sortedTimes.length === 0) return;
+		const cutIdx = lowerBound(this.#sortedTimes, cutoffMs);
+		if (cutIdx <= 0) return;
+		const removed = this.#sortedTimes.splice(0, cutIdx);
+		for (const ts of removed) {
+			this.#map.delete(ts);
+		}
+	}
+
+	#evictOverflow(): void {
+		if (this.#sortedTimes.length <= MAX_BUFFERED_TIMESTAMPS) return;
+		const excess = this.#sortedTimes.length - MAX_BUFFERED_TIMESTAMPS;
+		const removed = this.#sortedTimes.splice(0, excess);
+		for (const ts of removed) {
+			this.#map.delete(ts);
+		}
 	}
 }

@@ -19,6 +19,31 @@ async function buildSapisidAuthHeader(origin: string): Promise<string | null> {
 	return `SAPISIDHASH ${timestamp}_${hash}`;
 }
 
+const FALLBACK_CLIENT_VERSION = '2.20260101.00.00';
+let cachedClientVersion: string | null = null;
+
+function resolveClientVersion(): string {
+	if (cachedClientVersion) return cachedClientVersion;
+	try {
+		const win = window as unknown as {
+			ytcfg?: { get?: (key: string) => unknown; data_?: Record<string, unknown> };
+		};
+		const fromApi = win.ytcfg?.get?.('INNERTUBE_CLIENT_VERSION');
+		if (typeof fromApi === 'string' && fromApi) {
+			cachedClientVersion = fromApi;
+			return fromApi;
+		}
+		const fromData = win.ytcfg?.data_?.INNERTUBE_CLIENT_VERSION;
+		if (typeof fromData === 'string' && fromData) {
+			cachedClientVersion = fromData;
+			return fromData;
+		}
+	} catch {
+		// Ignore cross-world access errors.
+	}
+	return FALLBACK_CLIENT_VERSION;
+}
+
 export async function fetchInnerTube<T = Record<string, unknown>>(
 	endpoint: string,
 	payload: Record<string, unknown>,
@@ -27,11 +52,12 @@ export async function fetchInnerTube<T = Record<string, unknown>>(
 ): Promise<T> {
 	const url = new URL(endpoint, location.origin);
 	url.searchParams.set('prettyPrint', 'false');
+	const clientVersion = resolveClientVersion();
 
 	const headers: Record<string, string> = {
 		'Content-Type': 'application/json',
 		'X-Youtube-Client-Name': '1',
-		'X-Youtube-Client-Version': '2.20250101.00.00',
+		'X-Youtube-Client-Version': clientVersion,
 	};
 
 	const auth = await buildSapisidAuthHeader(location.origin);
@@ -41,7 +67,7 @@ export async function fetchInnerTube<T = Record<string, unknown>>(
 		context: {
 			client: {
 				clientName: 'WEB',
-				clientVersion: '2.20250101.00.00',
+				clientVersion,
 				hl: document.documentElement.lang || navigator.language || 'en',
 			},
 		},
