@@ -127,7 +127,7 @@ export const DEFAULT_CONFIG: DanmakuConfig = {
 		fontFamily: 'system-ui, -apple-system, "Segoe UI", sans-serif',
 		fontWeight: 600,
 		opacity: 0.95,
-		strokeWidth: 2,
+		strokeWidth: 1.5,
 		strokeColor: '#000000',
 		strokeBlur: 2,
 		cardBgOpacity: 0.82,
@@ -173,7 +173,7 @@ export const DEFAULT_CONFIG: DanmakuConfig = {
 		useRegexp: false,
 		mutedWords: [],
 		mutedAuthors: [],
-		simultaneous: 'merge',
+		simultaneous: 'all',
 	},
 	translation: {
 		enabled: false,

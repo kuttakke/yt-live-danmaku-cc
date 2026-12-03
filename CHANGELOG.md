@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Default duplicate spam handling (`filter.simultaneous`) changed from `merge` to `all` (show all messages).
+- Default text outline width (`appearance.strokeWidth`) changed from `2px` to `1.5px`.
+
 ## [0.1.0] - 2026-12-03
 
 ### Added
