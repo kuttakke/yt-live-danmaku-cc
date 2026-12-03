@@ -126,6 +126,7 @@ export const ko: I18nMessages = {
 	'general.pauseOnRightClickHint': '개별 탄막을 일시정지하거나 작성자를 즉시 차단',
 	'general.fetchModeLive': '실시간 채팅 수집 모드',
 	'general.fetchModeReplay': '다시보기 채팅 수집 모드',
+	'general.fetchAuto': '스마트 하이브리드 (채팅창 열림 시 동기화, 닫힘/전체화면 시 직접 연결)',
 	'general.fetchIndependentLive': '직접 연결 (채팅창을 닫아도 표시)',
 	'general.fetchIndependent': '직접 연결',
 	'general.fetchDependent': '기본 채팅창 따르기',

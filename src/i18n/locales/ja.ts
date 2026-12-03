@@ -126,6 +126,7 @@ export const ja: I18nMessages = {
 	'general.pauseOnRightClickHint': '個別の弾幕を一時停止したり投稿者をワンクリックでミュート',
 	'general.fetchModeLive': 'ライブチャット取得モード',
 	'general.fetchModeReplay': 'リプレイチャット取得モード',
+	'general.fetchAuto': 'スマートハイブリッド（チャット表示時は同期、非表示/全画面時は直接取得）',
 	'general.fetchIndependentLive': '直接取得（チャット欄を閉じても表示）',
 	'general.fetchIndependent': '直接取得',
 	'general.fetchDependent': '標準チャット欄に連動',

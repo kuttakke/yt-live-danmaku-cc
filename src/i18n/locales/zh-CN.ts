@@ -124,6 +124,7 @@ export const zhCN = {
 	'general.pauseOnRightClickHint': '暂停单条弹幕或一键屏蔽发送者',
 	'general.fetchModeLive': '直播弹幕获取模式',
 	'general.fetchModeReplay': '回放弹幕获取模式',
+	'general.fetchAuto': '智能混合（展开聊天框同步，关闭/全屏直连）',
 	'general.fetchIndependentLive': '独立直连（关闭聊天室也能看）',
 	'general.fetchIndependent': '独立直连',
 	'general.fetchDependent': '跟随原生聊天框',

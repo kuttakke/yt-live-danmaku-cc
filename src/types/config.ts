@@ -4,7 +4,7 @@ export type LayoutMode = 'dense' | 'random';
 export type OverlapStrategy = 'none' | 'fade' | 'stagger' | 'fade-stagger';
 export type EmojiMode = 'all' | 'label' | 'shortcut' | 'none';
 export type MutedWordMode = 'off' | 'hide' | 'word' | 'char';
-export type FetchMode = 'independent' | 'dependent';
+export type FetchMode = 'auto' | 'independent' | 'dependent';
 export type RenderEngineMode = 'css' | 'canvas';
 export type SimultaneousMode = 'all' | 'first' | 'merge';
 export type TranslationProvider = 'google' | 'openai';
@@ -113,8 +113,8 @@ export const DEFAULT_CONFIG: DanmakuConfig = {
 		enabled: true,
 		language: 'auto',
 		renderEngine: 'css',
-		fetchModeLive: 'independent',
-		fetchModeReplay: 'independent',
+		fetchModeLive: 'auto',
+		fetchModeReplay: 'auto',
 		pauseOnRightClick: true,
 		timeShiftSec: 0,
 		hotkeyToggle: 'Alt+D',

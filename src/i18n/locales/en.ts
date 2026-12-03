@@ -126,6 +126,7 @@ export const en: I18nMessages = {
 	'general.pauseOnRightClickHint': 'Pause an individual danmaku or mute its sender',
 	'general.fetchModeLive': 'Live Chat Fetch Mode',
 	'general.fetchModeReplay': 'Replay Chat Fetch Mode',
+	'general.fetchAuto': 'Smart Hybrid (sync when chat open, direct when closed/fullscreen)',
 	'general.fetchIndependentLive': 'Direct Fetch (works with chat closed)',
 	'general.fetchIndependent': 'Direct Fetch',
 	'general.fetchDependent': 'Follow Native Chat Frame',

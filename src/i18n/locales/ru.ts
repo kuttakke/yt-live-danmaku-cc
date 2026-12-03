@@ -126,6 +126,7 @@ export const ru: I18nMessages = {
 	'general.pauseOnRightClickHint': 'Поставить комментарий на паузу или скрыть автора',
 	'general.fetchModeLive': 'Режим получения прямого эфира',
 	'general.fetchModeReplay': 'Режим получения записи чата',
+	'general.fetchAuto': 'Умный гибрид (синхр. при открытом чате, прямой при скрытом/полном экране)',
 	'general.fetchIndependentLive': 'Прямой запрос (работает при скрытом чате)',
 	'general.fetchIndependent': 'Прямой запрос',
 	'general.fetchDependent': 'Из встроенного окна чата',

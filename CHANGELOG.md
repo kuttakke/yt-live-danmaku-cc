@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Smart Hybrid (`auto`) fetch mode as the new default for both Live and Replay: automatically syncs 1:1 with YouTube's native chat panel when visible, seamlessly switches to direct InnerTube fetching when the chat panel is collapsed, in fullscreen, or in Picture-in-Picture, and deduplicates messages across handoffs.
+
+### Fixed
+- Fixed live chat falsely reporting "Live chat has ended" after network stutter or expired continuation tokens by supporting `reloadContinuationData` and automatically refreshing fresh continuations via `/youtubei/v1/next`.
+- Fixed live chat messages arriving in bursts/waves after reconnect or network jitter by subtracting request RTT from poll sleep intervals and pacing batches smoothly across the observed polling cycle using `timestampUsec`.
+
 ## [0.1.1] - 2026-12-03
 
 ### Added

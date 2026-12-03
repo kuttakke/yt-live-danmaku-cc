@@ -1123,6 +1123,7 @@ export function SettingsPanel({
 										onUpdate('general', { fetchModeLive: e.currentTarget.value as FetchMode })
 									}
 								>
+									<option value="auto">{tr('general.fetchAuto')}</option>
 									<option value="independent">{tr('general.fetchIndependentLive')}</option>
 									<option value="dependent">{tr('general.fetchDependent')}</option>
 								</select>
@@ -1135,6 +1136,7 @@ export function SettingsPanel({
 										onUpdate('general', { fetchModeReplay: e.currentTarget.value as FetchMode })
 									}
 								>
+									<option value="auto">{tr('general.fetchAuto')}</option>
 									<option value="independent">{tr('general.fetchIndependent')}</option>
 									<option value="dependent">{tr('general.fetchDependent')}</option>
 								</select>
