@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-03
+
 ### Added
 - Smart Hybrid (`auto`) fetch mode as the new default for both Live and Replay: automatically syncs 1:1 with YouTube's native chat panel when visible, seamlessly switches to direct InnerTube fetching when the chat panel is collapsed, in fullscreen, or in Picture-in-Picture, and deduplicates messages across handoffs.
 
