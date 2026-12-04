@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Added an **About** tab in Settings with project links, recent changelog viewer (with inline code formatting), and one-click GitHub release update checker.
+- Added a "Fit to video" button in Document Picture-in-Picture (PiP) mode to snap the PiP window back to the video's aspect ratio.
+
+### Fixed
+- Fixed cross-document Picture-in-Picture rendering and engine reattachment when moving the player into and out of a Document PiP window.
+- Fixed danmaku pausing or misaligning when switching tabs while Document PiP is active, and centered the video cleanly inside the PiP window.
+- Fixed the "Live Preview" badge in the Appearance settings tab overlapping the first preview danmaku line on narrower viewports.
+- Fixed segmented control buttons (such as the Render Engine toggle in General settings) wrapping onto two lines when paired with longer descriptions.
+
 ## [0.1.2] - 2026-12-03
 
 ### Added
