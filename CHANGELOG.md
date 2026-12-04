@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-04
+
 ### Added
 - Added an **About** tab in Settings with project links, recent changelog viewer (with inline code formatting), and one-click GitHub release update checker.
 - Added a "Fit to video" button in Document Picture-in-Picture (PiP) mode to snap the PiP window back to the video's aspect ratio.
