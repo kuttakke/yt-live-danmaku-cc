@@ -224,6 +224,7 @@ export const SETTINGS_STYLES = `
 }
 .seg {
 	display: inline-flex;
+	flex-shrink: 0;
 	background: rgba(15, 23, 42, 0.85);
 	border-radius: 8px;
 	padding: 2px;
@@ -237,6 +238,7 @@ export const SETTINGS_STYLES = `
 	padding: 4px 10px;
 	border-radius: 6px;
 	cursor: pointer;
+	white-space: nowrap;
 }
 .seg button.active {
 	background: #ef4444;
@@ -518,8 +520,28 @@ textarea { width: 100%; box-sizing: border-box; min-height: 76px; resize: vertic
 	line-height: 1.45;
 	color: #cbd5e1;
 }
+.release-list code {
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-size: 11px;
+	padding: 1px 5px;
+	border-radius: 4px;
+	background: rgba(30, 41, 59, 0.95);
+	border: 1px solid rgba(148, 163, 184, 0.22);
+	color: #e2e8f0;
+}
 ${SETTINGS_PREVIEW_STYLES}
 `;
+
+function renderInlineCode(text: string) {
+	const parts = text.split(/(`[^`]+`)/g);
+	if (parts.length === 1) return text;
+	return parts.map((part, idx) => {
+		if (part.length >= 2 && part.startsWith('`') && part.endsWith('`')) {
+			return <code key={`${idx}-${part}`}>{part.slice(1, -1)}</code>;
+		}
+		return part;
+	});
+}
 
 function formatStatusLabel(status: ChatConnectionStatus | undefined, locale: LocaleCode): string {
 	if (!status) return t('status.unknown', undefined, locale);
@@ -1514,7 +1536,7 @@ export function SettingsPanel({
 													{sec.title && <div class="release-sec-title">{sec.title}</div>}
 													<ul class="release-list">
 														{sec.items.map((item) => (
-															<li key={item}>{item}</li>
+															<li key={item}>{renderInlineCode(item)}</li>
 														))}
 													</ul>
 												</div>
