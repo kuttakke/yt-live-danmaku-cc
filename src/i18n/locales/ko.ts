@@ -12,6 +12,7 @@ export const ko: I18nMessages = {
 	'tab.filter': '메시지 및 필터',
 	'tab.translation': '번역',
 	'tab.general': '일반',
+	'tab.about': '정보',
 
 	'appearance.textSection': '글꼴 및 투명도',
 	'appearance.fontSize': '글자 크기',
@@ -135,6 +136,24 @@ export const ko: I18nMessages = {
 	'general.resetBtn': '기본값 복원',
 	'general.resetConfirm': '다시 클릭하여 확인',
 
+	'about.description':
+		'YouTube 라이브 및 다시보기용 CSS 컴포지터 / Canvas 2D 듀얼 엔진 탄막 렌더러. 스마트 하이브리드 채팅 동기화, 실시간 번역 및 탄막 PIP를 지원합니다.',
+	'about.version': '버전',
+	'about.license': '라이선스',
+	'about.repo': '저장소',
+	'about.releases': '릴리즈',
+	'about.issues': '문제 신고',
+	'about.changelog': '최근 업데이트 내역',
+	'about.viewAll': '전체 보기',
+	'about.updateSection': '업데이트',
+	'about.checkUpdate': '업데이트 확인',
+	'about.checkingUpdate': '확인 중...',
+	'about.upToDate': '최신 버전입니다',
+	'about.updateAvailable': '새 버전 v{version} 사용 가능',
+	'about.downloadUpdate': '다운로드',
+	'about.updateFailed': '업데이트 확인 실패',
+	'about.updateHint': '기존 확장 폴더에 덮어쓴 뒤 브라우저에서 새로고침하면 설정이 유지됩니다',
+
 	'ctx.fallbackAuthor': '탄막',
 	'ctx.resume': '계속 재생',
 	'ctx.muteText': '이 내용 차단',
@@ -143,6 +162,7 @@ export const ko: I18nMessages = {
 	'player.toggleBtn': '탄막 켜기/끄기 ({hotkey})',
 	'player.settingsBtn': '탄막 설정 ({hotkey})',
 	'player.pipBtn': '탄막 PIP 모드 ({hotkey})',
+	'player.pipFitBtn': '영상 비율 맞추기',
 
 	'test.normalAuthor': '테스트 시청자',
 	'test.normalText': '테스트 탄막: 글자 크기, 외곽선 및 속도 미리보기',

@@ -12,6 +12,7 @@ export const ja: I18nMessages = {
 	'tab.filter': 'メッセージとフィルター',
 	'tab.translation': '翻訳',
 	'tab.general': '一般',
+	'tab.about': 'この拡張について',
 
 	'appearance.textSection': '文字と透明度',
 	'appearance.fontSize': 'フォントサイズ',
@@ -135,6 +136,25 @@ export const ja: I18nMessages = {
 	'general.resetBtn': '初期値に戻す',
 	'general.resetConfirm': 'もう一度クリックして確定',
 
+	'about.description':
+		'YouTube ライブとアーカイブ向けの CSS コンポジタ / Canvas 2D デュアルエンジン弾幕レンダラー。スマートハイブリッド同期、リアルタイム翻訳、弾幕 PiP に対応。',
+	'about.version': 'バージョン',
+	'about.license': 'ライセンス',
+	'about.repo': 'リポジトリ',
+	'about.releases': 'リリース',
+	'about.issues': '不具合報告',
+	'about.changelog': '最近の更新履歴',
+	'about.viewAll': 'すべて見る',
+	'about.updateSection': 'アップデート',
+	'about.checkUpdate': '更新を確認',
+	'about.checkingUpdate': '確認中...',
+	'about.upToDate': '最新バージョンです',
+	'about.updateAvailable': '新バージョン v{version} が利用可能です',
+	'about.downloadUpdate': 'ダウンロード',
+	'about.updateFailed': '更新の確認に失敗しました',
+	'about.updateHint':
+		'元の拡張機能フォルダに上書き解凍してブラウザで再読み込みすると、設定は保持されます',
+
 	'ctx.fallbackAuthor': '弾幕',
 	'ctx.resume': 'スクロール再開',
 	'ctx.muteText': 'この内容をミュート',
@@ -143,6 +163,7 @@ export const ja: I18nMessages = {
 	'player.toggleBtn': '弾幕のオン/オフ ({hotkey})',
 	'player.settingsBtn': '弾幕設定 ({hotkey})',
 	'player.pipBtn': '弾幕ピクチャーインピクチャー ({hotkey})',
+	'player.pipFitBtn': '動画比率に合わせる',
 
 	'test.normalAuthor': 'テスト視聴者',
 	'test.normalText': 'テスト弾幕：文字サイズ・縁取り・速度プレビュー',

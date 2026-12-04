@@ -235,9 +235,17 @@ export default defineContentScript({
 			}
 		};
 
+		const isPlayerVisible = (): boolean => {
+			const pipWin = pip.window;
+			if (pipWin) {
+				return pipWin.document.visibilityState !== 'hidden';
+			}
+			return document.visibilityState !== 'hidden';
+		};
+
 		const handleActions = (actions: YtLiveChatAction[]) => {
 			const cfg = configStore.current;
-			if (!cfg.general.enabled || document.visibilityState === 'hidden') return;
+			if (!cfg.general.enabled || !isPlayerVisible()) return;
 
 			let addedInBatch = 0;
 			for (const action of actions) {
@@ -298,7 +306,7 @@ export default defineContentScript({
 
 		const dispatchLiveBatch = (actions: YtLiveChatAction[], windowMs: number) => {
 			const cfg = configStore.current;
-			if (!cfg.general.enabled || document.visibilityState === 'hidden') return;
+			if (!cfg.general.enabled || !isPlayerVisible()) return;
 
 			const now = performance.now();
 			if (lastLiveBatchAt > 0) {
@@ -355,9 +363,20 @@ export default defineContentScript({
 
 		const syncCanvasSize = () => {
 			if (!currentPlayer) return;
+			if (currentPlayer.isConnected && !engine.element.isConnected) {
+				const uiHost = currentPlayer.querySelector('#yt-cd-ui-host');
+				if (uiHost) {
+					currentPlayer.insertBefore(engine.element, uiHost);
+				} else {
+					currentPlayer.append(engine.element);
+				}
+			}
 			const rect = currentPlayer.getBoundingClientRect();
-			engine.resize(rect.width, rect.height);
+			if (rect.width > 0 && rect.height > 0) {
+				engine.resize(rect.width, rect.height);
+			}
 			engine.reattach?.();
+			if (currentVideo) engine.setPaused(currentVideo.paused);
 			syncModalHostParent();
 			syncAutoSource();
 		};
@@ -514,7 +533,7 @@ export default defineContentScript({
 						continuation,
 						signal,
 						updateStatus,
-						() => !configStore.current.general.enabled || document.visibilityState === 'hidden',
+						() => !configStore.current.general.enabled || !isPlayerVisible(),
 						async () => {
 							const nextData = await fetchInnerTube('/youtubei/v1/next', { videoId }, signal);
 							const refreshed = extractChatContinuation(nextData);
@@ -609,6 +628,7 @@ export default defineContentScript({
 
 		const startIndependentFetch = async (ytData?: unknown) => {
 			stopFetching();
+			syncCanvasSize();
 			if (!currentVideo) return;
 			const videoId = getCurrentVideoId();
 			if (!videoId) {
@@ -678,6 +698,7 @@ export default defineContentScript({
 			if (pipBtn) {
 				pipBtn.title = t('player.pipBtn', { hotkey: cfg.general.hotkeyPip }, locale);
 			}
+			pip.setFitLabel(t('player.pipFitBtn', undefined, locale));
 		};
 
 		const handleContextMenu = (e: MouseEvent) => {
@@ -754,11 +775,17 @@ export default defineContentScript({
 
 		const togglePip = () => {
 			if (!currentPlayer) return;
-			void pip.toggle(currentPlayer, syncCanvasSize, (pipWin) => {
-				pipWin.document.addEventListener('contextmenu', handleContextMenu, { capture: true });
-				pipWin.document.addEventListener('keydown', handleKeyDown);
-				pipWin.addEventListener('pointerdown', handleOutsidePointerDown, true);
-			});
+			const locale = resolveLocale(configStore.current.general.language);
+			void pip.toggle(
+				currentPlayer,
+				syncCanvasSize,
+				(pipWin) => {
+					pipWin.document.addEventListener('contextmenu', handleContextMenu, { capture: true });
+					pipWin.document.addEventListener('keydown', handleKeyDown);
+					pipWin.addEventListener('pointerdown', handleOutsidePointerDown, true);
+				},
+				t('player.pipFitBtn', undefined, locale),
+			);
 		};
 
 		const injectPlayerButtons = (player: HTMLElement) => {
@@ -1053,6 +1080,7 @@ export default defineContentScript({
 
 				video.addEventListener('pause', () => engine.setPaused(true));
 				video.addEventListener('play', () => engine.setPaused(false));
+				video.addEventListener('playing', () => engine.setPaused(false));
 				video.addEventListener('seeked', () => {
 					lastSeekAt = Date.now();
 					closeContextMenuFn?.();
@@ -1109,8 +1137,13 @@ export default defineContentScript({
 			});
 		}
 
-		// Hotkeys
+		// Hotkeys & tab visibility recovery
 		document.addEventListener('keydown', handleKeyDown);
+		document.addEventListener('visibilitychange', () => {
+			if (document.visibilityState === 'visible') {
+				syncCanvasSize();
+			}
+		});
 
 		// YouTube SPA navigation lifecycle
 		window.addEventListener('yt-navigate-start', () => {

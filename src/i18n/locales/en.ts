@@ -12,6 +12,7 @@ export const en: I18nMessages = {
 	'tab.filter': 'Messages & Filter',
 	'tab.translation': 'Translation',
 	'tab.general': 'General',
+	'tab.about': 'About',
 
 	'appearance.textSection': 'Typography & Opacity',
 	'appearance.fontSize': 'Font Size',
@@ -135,6 +136,25 @@ export const en: I18nMessages = {
 	'general.resetBtn': 'Reset to Defaults',
 	'general.resetConfirm': 'Click Again to Confirm',
 
+	'about.description':
+		'Dual-engine (CSS Compositor & Canvas 2D) danmaku renderer for YouTube Live & Replay with smart hybrid chat sync, real-time translation, and Document PiP.',
+	'about.version': 'Version',
+	'about.license': 'License',
+	'about.repo': 'Repository',
+	'about.releases': 'Releases',
+	'about.issues': 'Report Issue',
+	'about.changelog': 'Recent Changelog',
+	'about.viewAll': 'View all',
+	'about.updateSection': 'Updates',
+	'about.checkUpdate': 'Check for updates',
+	'about.checkingUpdate': 'Checking...',
+	'about.upToDate': 'You are up to date',
+	'about.updateAvailable': 'New version v{version} available',
+	'about.downloadUpdate': 'Download',
+	'about.updateFailed': 'Failed to check for updates',
+	'about.updateHint':
+		'Overwrite the existing extension folder and reload in your browser to keep all settings',
+
 	'ctx.fallbackAuthor': 'Danmaku',
 	'ctx.resume': 'Resume',
 	'ctx.muteText': 'Mute This Text',
@@ -143,6 +163,7 @@ export const en: I18nMessages = {
 	'player.toggleBtn': 'Toggle Danmaku ({hotkey})',
 	'player.settingsBtn': 'Danmaku Settings ({hotkey})',
 	'player.pipBtn': 'Danmaku Picture-in-Picture ({hotkey})',
+	'player.pipFitBtn': 'Fit to video',
 
 	'test.normalAuthor': 'Test Viewer',
 	'test.normalText': 'Test danmaku: font size, outline & speed preview',

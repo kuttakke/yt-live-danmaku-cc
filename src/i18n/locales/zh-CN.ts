@@ -10,6 +10,7 @@ export const zhCN = {
 	'tab.filter': '消息与过滤',
 	'tab.translation': '翻译',
 	'tab.general': '常规',
+	'tab.about': '关于',
 
 	'appearance.textSection': '文字与透明度',
 	'appearance.fontSize': '字号',
@@ -133,6 +134,24 @@ export const zhCN = {
 	'general.resetBtn': '恢复默认值',
 	'general.resetConfirm': '再次点击确认重置',
 
+	'about.description':
+		'为 YouTube 直播与回放提供 CSS 合成层 / Canvas 2D 双引擎弹幕渲染，支持独立直连、智能混合同步、实时翻译与弹幕画中画。',
+	'about.version': '当前版本',
+	'about.license': '开源协议',
+	'about.repo': '项目仓库',
+	'about.releases': '版本发布',
+	'about.issues': '问题反馈',
+	'about.changelog': '最近更新日志',
+	'about.viewAll': '查看全部',
+	'about.updateSection': '版本更新',
+	'about.checkUpdate': '检查更新',
+	'about.checkingUpdate': '正在检查...',
+	'about.upToDate': '已是最新版本',
+	'about.updateAvailable': '发现新版本 v{version}',
+	'about.downloadUpdate': '前往下载',
+	'about.updateFailed': '检查更新失败',
+	'about.updateHint': '解压覆盖原扩展目录后在浏览器扩展页点击刷新即可，不会丢失配置',
+
 	'ctx.fallbackAuthor': '弹幕',
 	'ctx.resume': '继续滚动',
 	'ctx.muteText': '屏蔽此内容',
@@ -141,6 +160,7 @@ export const zhCN = {
 	'player.toggleBtn': '开关弹幕 ({hotkey})',
 	'player.settingsBtn': '弹幕设置 ({hotkey})',
 	'player.pipBtn': '弹幕画中画 ({hotkey})',
+	'player.pipFitBtn': '贴合视频比例',
 
 	'test.normalAuthor': '测试观众',
 	'test.normalText': '测试弹幕：字号、描边与速度预览',

@@ -12,6 +12,7 @@ export const ru: I18nMessages = {
 	'tab.filter': 'Фильтры',
 	'tab.translation': 'Перевод',
 	'tab.general': 'Основные',
+	'tab.about': 'О расширении',
 
 	'appearance.textSection': 'Шрифт и прозрачность',
 	'appearance.fontSize': 'Размер шрифта',
@@ -135,6 +136,25 @@ export const ru: I18nMessages = {
 	'general.resetBtn': 'По умолчанию',
 	'general.resetConfirm': 'Нажмите ещё раз для подтверждения',
 
+	'about.description':
+		'Двухдвижковый (CSS Compositor и Canvas 2D) рендерер бегущего чата для трансляций и записей YouTube с гибридной синхронизацией, переводом в реальном времени и PiP.',
+	'about.version': 'Версия',
+	'about.license': 'Лицензия',
+	'about.repo': 'Репозиторий',
+	'about.releases': 'Релизы',
+	'about.issues': 'Сообщить об ошибке',
+	'about.changelog': 'Последние изменения',
+	'about.viewAll': 'Показать все',
+	'about.updateSection': 'Обновления',
+	'about.checkUpdate': 'Проверить обновления',
+	'about.checkingUpdate': 'Проверка...',
+	'about.upToDate': 'Установлена последняя версия',
+	'about.updateAvailable': 'Доступна новая версия v{version}',
+	'about.downloadUpdate': 'Скачать',
+	'about.updateFailed': 'Не удалось проверить обновления',
+	'about.updateHint':
+		'Распакуйте поверх папки расширения и обновите его в браузере — настройки сохранятся',
+
 	'ctx.fallbackAuthor': 'Чат',
 	'ctx.resume': 'Продолжить движение',
 	'ctx.muteText': 'Скрыть этот текст',
@@ -143,6 +163,7 @@ export const ru: I18nMessages = {
 	'player.toggleBtn': 'Вкл/выкл бегущий чат ({hotkey})',
 	'player.settingsBtn': 'Настройки бегущего чата ({hotkey})',
 	'player.pipBtn': 'Картинка в картинке с чатом ({hotkey})',
+	'player.pipFitBtn': 'Подогнать пропорции',
 
 	'test.normalAuthor': 'Тест-зритель',
 	'test.normalText': 'Тест: размер шрифта, обводка и скорость',

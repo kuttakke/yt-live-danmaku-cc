@@ -12,28 +12,59 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
 	if (!target || typeof (target as Element).closest !== 'function') return false;
 	return Boolean(
 		(target as Element).closest(
-			'#yt-cd-ui-host, #yt-cd-modal-host, .ytp-chrome-bottom, .ytp-chrome-top, .ytp-popup, button, a, input, select, textarea, [role="slider"]',
+			'#yt-cd-ui-host, #yt-cd-modal-host, #yt-cd-pip-fit, .ytp-chrome-bottom, .ytp-chrome-top, .ytp-popup, button, a, input, select, textarea, [role="slider"]',
 		),
 	);
+}
+
+function getVideoAspectRatio(player: HTMLElement): number | null {
+	const video = player.querySelector<HTMLVideoElement>('video');
+	if (!video || video.videoWidth <= 0 || video.videoHeight <= 0) return null;
+	return video.videoWidth / video.videoHeight;
+}
+
+function isAspectMismatched(winW: number, winH: number, ratio: number): boolean {
+	if (winW <= 0 || winH <= 0 || ratio <= 0) return false;
+	const expectedH = winW / ratio;
+	const expectedW = winH * ratio;
+	return Math.abs(winH - expectedH) > 10 && Math.abs(winW - expectedW) > 10;
 }
 
 export class PipController {
 	#placeholder: Comment | null = null;
 	#player: HTMLElement | null = null;
+	#pipWin: Window | null = null;
+	#pipAbort: AbortController | null = null;
+	#fitBtn: HTMLButtonElement | null = null;
+	#active = false;
 	#onResize?: () => void;
 
 	get isSupported(): boolean {
 		return Boolean(getDocPip());
 	}
 
+	get window(): Window | null {
+		if (!this.#active) return null;
+		const win = this.#pipWin ?? getDocPip()?.window ?? null;
+		return win && !win.closed ? win : null;
+	}
+
 	get isActive(): boolean {
-		return Boolean(getDocPip()?.window);
+		return Boolean(this.window);
+	}
+
+	setFitLabel(label: string): void {
+		if (!this.#fitBtn) return;
+		this.#fitBtn.title = label;
+		const textSpan = this.#fitBtn.querySelector('span');
+		if (textSpan) textSpan.textContent = label;
 	}
 
 	async toggle(
 		player: HTMLElement,
 		onResize?: () => void,
 		onWindowOpen?: (pipWin: Window) => void,
+		fitLabel = 'Fit to video',
 	): Promise<void> {
 		const docPip = getDocPip();
 		if (!docPip) return;
@@ -44,12 +75,18 @@ export class PipController {
 		}
 
 		const rect = player.getBoundingClientRect();
+		const initRatio = getVideoAspectRatio(player) ?? 16 / 9;
+		const initW = Math.max(480, Math.round(rect.width));
+		const initH = Math.max(270, Math.round(initW / initRatio));
 		const pipWin = await docPip.requestWindow({
-			width: Math.max(480, Math.round(rect.width)),
-			height: Math.max(270, Math.round(rect.height)),
+			width: initW,
+			height: initH,
 		});
 
 		this.#player = player;
+		this.#pipWin = pipWin;
+		this.#pipAbort = new AbortController();
+		this.#active = true;
 		this.#onResize = onResize;
 		this.#placeholder = document.createComment('yt-live-danmaku-cc-pip');
 		player.parentNode?.insertBefore(this.#placeholder, player);
@@ -59,10 +96,86 @@ export class PipController {
 		style.textContent = `
 			html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
 			#movie_player { width: 100% !important; height: 100% !important; position: relative !important; cursor: pointer; }
+			.html5-video-container { width: 100% !important; height: 100% !important; }
 			video { width: 100% !important; height: 100% !important; left: 0 !important; top: 0 !important; object-fit: contain; }
+			#yt-cd-pip-fit {
+				position: fixed;
+				top: 10px;
+				right: 10px;
+				z-index: 2147483641;
+				display: none;
+				align-items: center;
+				gap: 5px;
+				padding: 5px 10px;
+				border-radius: 999px;
+				border: 1px solid rgba(255, 255, 255, 0.22);
+				background: rgba(15, 23, 42, 0.82);
+				color: #f8fafc;
+				font: 500 12px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+				cursor: pointer;
+				opacity: 0;
+				pointer-events: none;
+				transition: opacity 0.15s ease, background 0.15s ease;
+			}
+			body:hover #yt-cd-pip-fit,
+			#yt-cd-pip-fit:focus-visible {
+				opacity: 0.82;
+				pointer-events: auto;
+			}
+			#yt-cd-pip-fit:hover {
+				opacity: 1;
+				background: rgba(30, 41, 59, 0.95);
+			}
 		`;
 		pipWin.document.head.append(style);
 		pipWin.document.body.append(player);
+
+		const fitBtn = pipWin.document.createElement('button');
+		fitBtn.id = 'yt-cd-pip-fit';
+		fitBtn.type = 'button';
+		fitBtn.title = fitLabel;
+		fitBtn.innerHTML =
+			'<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M5 15H3v4a2 2 0 0 0 2 2h4v-2H5v-4zm0-6h4V7H5a2 2 0 0 0-2 2v4h2V9zm14-2h-4v2h4v4h2V9a2 2 0 0 0-2-2zm0 12h-4v2h4a2 2 0 0 0 2-2v-4h-2v4z"/></svg><span></span>';
+		const labelSpan = fitBtn.querySelector('span');
+		if (labelSpan) labelSpan.textContent = fitLabel;
+		this.#fitBtn = fitBtn;
+
+		const syncFitButton = () => {
+			const ratio = getVideoAspectRatio(player);
+			const show =
+				ratio !== null && isAspectMismatched(pipWin.innerWidth, pipWin.innerHeight, ratio);
+			fitBtn.style.display = show ? 'inline-flex' : 'none';
+		};
+
+		fitBtn.addEventListener('click', (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			const ratio = getVideoAspectRatio(player);
+			if (!ratio) return;
+			const innerW = pipWin.innerWidth;
+			const innerH = pipWin.innerHeight;
+			if (innerW <= 0 || innerH <= 0) return;
+			const chromeW = Math.max(0, pipWin.outerWidth - innerW);
+			const chromeH = Math.max(0, pipWin.outerHeight - innerH);
+			const winRatio = innerW / innerH;
+			let targetInnerW = innerW;
+			let targetInnerH = innerH;
+			if (winRatio < ratio) {
+				targetInnerH = Math.round(innerW / ratio);
+			} else {
+				targetInnerW = Math.round(innerH * ratio);
+				if (targetInnerW < 320) {
+					targetInnerW = innerW;
+					targetInnerH = Math.round(innerW / ratio);
+				}
+			}
+			pipWin.resizeTo(targetInnerW + chromeW, targetInnerH + chromeH);
+			syncFitButton();
+		});
+		pipWin.document.body.append(fitBtn);
+
+		const videoEl = player.querySelector<HTMLVideoElement>('video');
+		videoEl?.addEventListener('resize', syncFitButton, { signal: this.#pipAbort.signal });
 
 		// YouTube's player binds its mouseup/pointerup listener on the main window, so a
 		// mousedown inside the Document PiP window never sees mouseup and triggers YouTube's
@@ -109,14 +222,29 @@ export class PipController {
 			}
 		});
 
-		pipWin.addEventListener('resize', () => this.#onResize?.());
+		pipWin.addEventListener('resize', () => {
+			syncFitButton();
+			this.#onResize?.();
+		});
+		pipWin.document.addEventListener('visibilitychange', () => {
+			if (pipWin.document.visibilityState === 'visible') {
+				syncFitButton();
+				this.#onResize?.();
+			}
+		});
 		pipWin.addEventListener('pagehide', () => this.#restore(), { once: true });
 		onWindowOpen?.(pipWin);
+		syncFitButton();
 		this.#onResize?.();
 	}
 
 	#restore(): void {
 		const onResize = this.#onResize;
+		this.#active = false;
+		this.#pipWin = null;
+		this.#fitBtn = null;
+		this.#pipAbort?.abort();
+		this.#pipAbort = null;
 		if (this.#player && this.#placeholder?.parentNode) {
 			this.#placeholder.parentNode.insertBefore(this.#player, this.#placeholder);
 			this.#placeholder.remove();
