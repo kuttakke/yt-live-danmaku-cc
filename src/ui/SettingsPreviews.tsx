@@ -34,9 +34,9 @@ export const SETTINGS_PREVIEW_STYLES = `
 	pointer-events: none;
 }
 .appearance-stage {
-	min-height: 112px;
-	max-height: 168px;
-	padding: 12px 14px;
+	min-height: 118px;
+	max-height: 180px;
+	padding: 26px 14px 12px;
 	display: flex;
 	flex-direction: column;
 	justify-content: center;
