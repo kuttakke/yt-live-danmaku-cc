@@ -249,7 +249,8 @@ export class CssDanmakuEngine implements DanmakuEngine {
 			now: t0,
 		});
 
-		const el = document.createElement('div');
+		const doc = this.#stage.ownerDocument ?? document;
+		const el = doc.createElement('div');
 		el.className = 'dm-item';
 		el.style.maxWidth = `${maxW}px`;
 		if (placement.opacity < 1) el.style.opacity = String(placement.opacity);
@@ -398,7 +399,11 @@ export class CssDanmakuEngine implements DanmakuEngine {
 			const item = this.#items[i];
 			if (!item || typeof item.el.animate !== 'function') continue;
 			const targetTimeline = item.el.ownerDocument?.timeline;
-			if (item.animation && targetTimeline && item.animation.timeline === targetTimeline) {
+			const isSameTimeline = Boolean(
+				item.animation && targetTimeline && item.animation.timeline === targetTimeline,
+			);
+			const isIdle = item.animation?.playState === 'idle';
+			if (isSameTimeline && !isIdle) {
 				continue;
 			}
 			const itemNow = item.paused ? item.pausedAt : effectiveNow;
@@ -534,9 +539,10 @@ export class CssDanmakuEngine implements DanmakuEngine {
 	}
 
 	#appendRuns(target: HTMLElement, runs: MessageRun[]): void {
+		const doc = target.ownerDocument ?? this.#stage.ownerDocument ?? document;
 		for (const run of runs) {
 			if (run.kind === 'emoji') {
-				const img = document.createElement('img');
+				const img = doc.createElement('img');
 				img.className = 'dm-emoji';
 				img.src = run.src;
 				img.alt = run.alt;
@@ -545,13 +551,13 @@ export class CssDanmakuEngine implements DanmakuEngine {
 				continue;
 			}
 			if (run.bold || run.italic) {
-				const span = document.createElement('span');
+				const span = doc.createElement('span');
 				if (run.bold) span.style.fontWeight = '700';
 				if (run.italic) span.style.fontStyle = 'italic';
 				span.textContent = run.text;
 				target.append(span);
 			} else {
-				target.append(document.createTextNode(run.text));
+				target.append(doc.createTextNode(run.text));
 			}
 		}
 	}
@@ -595,7 +601,8 @@ export class CssDanmakuEngine implements DanmakuEngine {
 		el.style.webkitTextStroke = '';
 		el.style.textShadow = '';
 
-		const header = document.createElement('div');
+		const doc = el.ownerDocument ?? this.#stage.ownerDocument ?? document;
+		const header = doc.createElement('div');
 		header.className = 'dm-card-header';
 		header.style.height = `${hasBody ? headerH : item.height}px`;
 		header.style.fontSize = `${headerFontSize}px`;
@@ -604,7 +611,7 @@ export class CssDanmakuEngine implements DanmakuEngine {
 		el.append(header);
 
 		if (hasBody) {
-			const body = document.createElement('div');
+			const body = doc.createElement('div');
 			body.className = 'dm-card-body';
 			body.style.height = `${item.height - headerH}px`;
 			body.style.fontSize = `${bodyFontSize}px`;
@@ -612,7 +619,7 @@ export class CssDanmakuEngine implements DanmakuEngine {
 			body.style.background = hexToRgba(msg.bodyBg ?? '#1e88e5', appearance.cardBgOpacity);
 
 			if (msg.kind === 'paid_sticker' && msg.stickerUrl) {
-				const sticker = document.createElement('img');
+				const sticker = doc.createElement('img');
 				sticker.className = 'dm-sticker';
 				sticker.src = msg.stickerUrl;
 				sticker.alt = msg.plainText || 'sticker';

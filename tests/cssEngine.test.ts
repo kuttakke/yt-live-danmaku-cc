@@ -6,6 +6,8 @@ import type { DanmakuMessage } from '../src/types/danmaku';
 interface MockAnimation {
 	paused: boolean;
 	cancelled: boolean;
+	playState: AnimationPlayState;
+	timeline: unknown;
 	onfinish: (() => void) | null;
 	keyframes: Keyframe[];
 	options: KeyframeAnimationOptions;
@@ -22,6 +24,11 @@ interface MockElement {
 	style: Record<string, string>;
 	children: Array<MockElement | string>;
 	removed: boolean;
+	ownerDocument?: {
+		timeline?: unknown;
+		createElement: (tag: string) => MockElement;
+		createTextNode: (text: string) => string;
+	};
 	lastAnimation: MockAnimation | null;
 	append(...nodes: Array<MockElement | string>): void;
 	remove(): void;
@@ -48,17 +55,22 @@ function createMockElement(tagName: string): MockElement {
 			const anim: MockAnimation = {
 				paused: false,
 				cancelled: false,
+				playState: 'running',
+				timeline: this.ownerDocument?.timeline ?? null,
 				onfinish: null,
 				keyframes,
 				options,
 				pause() {
 					this.paused = true;
+					this.playState = 'paused';
 				},
 				play() {
 					this.paused = false;
+					this.playState = 'running';
 				},
 				cancel() {
 					this.cancelled = true;
+					this.playState = 'idle';
 				},
 			};
 			this.lastAnimation = anim;
@@ -156,5 +168,48 @@ describe('CssDanmakuEngine', () => {
 		engine.resize(1920, 1080);
 		expect(el.lastAnimation).not.toBe(animBefore);
 		expect(animBefore?.cancelled).toBe(true);
+	});
+
+	it('reattaches animations when moving across document timelines (PiP open/restore)', () => {
+		let now = 1000;
+		const mainTimeline = { id: 'main' };
+		const pipTimeline = { id: 'pip' };
+		const container = createMockElement('div');
+		const mainDoc = {
+			timeline: mainTimeline,
+			createElement: (tag: string) => {
+				const child = createMockElement(tag);
+				child.ownerDocument = mainDoc;
+				return child;
+			},
+			createTextNode: (text: string) => text,
+		};
+		container.ownerDocument = mainDoc;
+
+		const engine = new CssDanmakuEngine(structuredClone(DEFAULT_CONFIG), {
+			container: container as unknown as HTMLDivElement,
+			now: () => now,
+		});
+		engine.resize(1000, 500);
+		engine.add(makeTextMsg('p1', 'pip test'));
+		const el = container.children[0] as MockElement;
+		const animInMain = el.lastAnimation;
+		expect(animInMain?.timeline).toBe(mainTimeline);
+
+		// Simulate moving into PiP document
+		el.ownerDocument = { ...mainDoc, timeline: pipTimeline };
+		now = 2500;
+		engine.reattach();
+		expect(animInMain?.cancelled).toBe(true);
+		expect(el.lastAnimation).not.toBe(animInMain);
+		expect(el.lastAnimation?.timeline).toBe(pipTimeline);
+
+		// Simulate restoring back to main document
+		const animInPip = el.lastAnimation;
+		el.ownerDocument = mainDoc;
+		now = 4000;
+		engine.reattach();
+		expect(animInPip?.cancelled).toBe(true);
+		expect(el.lastAnimation?.timeline).toBe(mainTimeline);
 	});
 });

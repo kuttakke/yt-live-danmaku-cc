@@ -104,6 +104,7 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 	#height = 0;
 	#dpr = 1;
 	#rafId = 0;
+	#rafWindow: Pick<Window, 'requestAnimationFrame' | 'cancelAnimationFrame'> | null = null;
 	#paused = false;
 	#pauseStartedAt = 0;
 	#lastAddMs = 0;
@@ -359,6 +360,18 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 			}
 			this.#pauseStartedAt = 0;
 			if (this.#items.length > 0) this.#ensureLoop();
+		}
+	}
+
+	reattach(): void {
+		const target = this.#getRafTarget();
+		if (this.#rafId && this.#rafWindow !== target) {
+			this.#stopLoop();
+		}
+		if (!this.#paused && this.#items.length > 0) {
+			this.#ensureLoop();
+		} else if (this.#paused && this.#items.length > 0) {
+			this.renderFrame(this.#pauseStartedAt);
 		}
 	}
 
@@ -652,24 +665,48 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 		}
 	}
 
+	#getRafTarget(): Pick<Window, 'requestAnimationFrame' | 'cancelAnimationFrame'> | null {
+		const view = this.canvas.ownerDocument?.defaultView;
+		if (view && typeof view.requestAnimationFrame === 'function') {
+			return view;
+		}
+		if (typeof globalThis.requestAnimationFrame === 'function') {
+			return globalThis as unknown as Pick<
+				Window,
+				'requestAnimationFrame' | 'cancelAnimationFrame'
+			>;
+		}
+		return null;
+	}
+
 	#ensureLoop(): void {
 		if (this.#rafId || this.#paused || this.#items.length === 0) return;
-		if (typeof requestAnimationFrame !== 'function') return;
-		const tick = (timestamp: number) => {
+		const target = this.#getRafTarget();
+		if (!target) return;
+		this.#rafWindow = target;
+		const tick = () => {
 			this.#rafId = 0;
 			if (this.#paused) return;
-			this.renderFrame(timestamp);
+			this.renderFrame(this.#now());
 			if (this.#items.length > 0 && !this.#paused) {
-				this.#rafId = requestAnimationFrame(tick);
+				const nextTarget = this.#getRafTarget();
+				if (nextTarget) {
+					this.#rafWindow = nextTarget;
+					this.#rafId = nextTarget.requestAnimationFrame(tick);
+				}
 			}
 		};
-		this.#rafId = requestAnimationFrame(tick);
+		this.#rafId = target.requestAnimationFrame(tick);
 	}
 
 	#stopLoop(): void {
-		if (this.#rafId && typeof cancelAnimationFrame === 'function') {
-			cancelAnimationFrame(this.#rafId);
+		if (this.#rafId) {
+			const cancel = this.#rafWindow?.cancelAnimationFrame ?? globalThis.cancelAnimationFrame;
+			if (typeof cancel === 'function') {
+				cancel.call(this.#rafWindow ?? globalThis, this.#rafId);
+			}
 		}
 		this.#rafId = 0;
+		this.#rafWindow = null;
 	}
 }

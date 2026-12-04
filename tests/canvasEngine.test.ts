@@ -181,4 +181,69 @@ describe('CanvasDanmakuEngine', () => {
 		expect(engine.tryMergeDuplicate(makeTextMsg('m-merge-2', 'hi'))).toBe(true);
 		expect(before?.width ?? 0).toBeGreaterThan(widthBefore);
 	});
+
+	it('migrates requestAnimationFrame loop to ownerDocument.defaultView on reattach()', () => {
+		let now = 1000;
+		const mainCancelled: number[] = [];
+		const mainCallbacks = new Map<number, FrameRequestCallback>();
+		let nextId = 1;
+		const mainView = {
+			requestAnimationFrame(cb: FrameRequestCallback) {
+				const id = nextId++;
+				mainCallbacks.set(id, cb);
+				return id;
+			},
+			cancelAnimationFrame(id: number) {
+				mainCancelled.push(id);
+				mainCallbacks.delete(id);
+			},
+		};
+		const pipCallbacks = new Map<number, FrameRequestCallback>();
+		const pipView = {
+			requestAnimationFrame(cb: FrameRequestCallback) {
+				const id = nextId++;
+				pipCallbacks.set(id, cb);
+				return id;
+			},
+			cancelAnimationFrame(id: number) {
+				pipCallbacks.delete(id);
+			},
+		};
+
+		const canvas = makeMockCanvas();
+		Object.defineProperty(canvas, 'ownerDocument', {
+			value: { defaultView: mainView },
+			writable: true,
+			configurable: true,
+		});
+
+		const engine = new CanvasDanmakuEngine(structuredClone(DEFAULT_CONFIG), {
+			canvas,
+			surfaceFactory: () => makeMockCanvas(),
+			now: () => now,
+		});
+		engine.resize(1280, 720, 1);
+		engine.add(makeTextMsg('pip1', 'hello pip'));
+		expect(mainCallbacks.size).toBe(1);
+		expect(pipCallbacks.size).toBe(0);
+
+		// Simulate moving canvas into Document PiP window
+		Object.defineProperty(canvas, 'ownerDocument', {
+			value: { defaultView: pipView },
+			writable: true,
+			configurable: true,
+		});
+		engine.reattach();
+		expect(mainCancelled).toHaveLength(1);
+		expect(mainCallbacks.size).toBe(0);
+		expect(pipCallbacks.size).toBe(1);
+
+		// Stepping PiP rAF uses engine clock (this.#now()), not PiP window's different timeOrigin
+		now = 2500;
+		const pipTick = [...pipCallbacks.values()][0];
+		pipCallbacks.clear();
+		pipTick?.(16);
+		expect(engine.count).toBe(1);
+		expect(pipCallbacks.size).toBe(1);
+	});
 });
