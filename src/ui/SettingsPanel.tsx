@@ -1,4 +1,9 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { browser } from 'wxt/browser';
+import changelogRaw from '../../CHANGELOG.md?raw';
+import pkg from '../../package.json';
+import { parseChangelog } from '../core/changelog';
+import type { UpdateCheckResult } from '../core/version';
 import {
 	type I18nKey,
 	type LanguageSetting,
@@ -26,7 +31,13 @@ import {
 	TranslationPreview,
 } from './SettingsPreviews';
 
-type TabId = 'appearance' | 'motion' | 'filter' | 'translation' | 'general';
+type TabId = 'appearance' | 'motion' | 'filter' | 'translation' | 'general' | 'about';
+
+const REPO_URL = 'https://github.com/kuttakke/yt-live-danmaku-cc';
+const RELEASES_URL = `${REPO_URL}/releases`;
+const ISSUES_URL = `${REPO_URL}/issues`;
+const CHANGELOG_URL = `${REPO_URL}/blob/main/CHANGELOG.md`;
+const RECENT_RELEASES = parseChangelog(changelogRaw, 3);
 
 interface SettingsPanelProps {
 	config: DanmakuConfig;
@@ -45,6 +56,7 @@ const TABS: Array<{ id: TabId; labelKey: I18nKey }> = [
 	{ id: 'filter', labelKey: 'tab.filter' },
 	{ id: 'translation', labelKey: 'tab.translation' },
 	{ id: 'general', labelKey: 'tab.general' },
+	{ id: 'about', labelKey: 'tab.about' },
 ];
 
 export const SETTINGS_STYLES = `
@@ -81,6 +93,7 @@ export const SETTINGS_STYLES = `
 	justify-content: space-between;
 	padding: 14px 18px;
 	border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+	flex-shrink: 0;
 }
 .brand {
 	display: flex;
@@ -110,6 +123,7 @@ export const SETTINGS_STYLES = `
 	border-bottom: 1px solid rgba(148, 163, 184, 0.12);
 	overflow-x: auto;
 	scrollbar-width: none;
+	flex-shrink: 0;
 }
 .tabs::-webkit-scrollbar { display: none; }
 .tab {
@@ -141,6 +155,7 @@ export const SETTINGS_STYLES = `
 	flex-direction: column;
 	gap: 14px;
 	flex: 1;
+	min-height: 0;
 	scrollbar-width: thin;
 	scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
 }
@@ -342,6 +357,167 @@ input[type="text"], input[type="password"], input[type="number"], select, textar
 }
 input:focus, select:focus, textarea:focus { border-color: #ef4444; }
 textarea { width: 100%; box-sizing: border-box; min-height: 76px; resize: vertical; font-family: inherit; }
+.about-hero {
+	display: flex;
+	align-items: flex-start;
+	gap: 14px;
+}
+.about-icon {
+	width: 52px;
+	height: 52px;
+	flex-shrink: 0;
+	border-radius: 12px;
+	box-shadow: 0 6px 18px rgba(239, 68, 68, 0.28);
+}
+.about-meta {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 0;
+}
+.about-title-row {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.about-title {
+	font-size: 16px;
+	font-weight: 700;
+	color: #f8fafc;
+}
+.about-pill {
+	font-size: 11px;
+	font-weight: 600;
+	padding: 2px 8px;
+	border-radius: 999px;
+	background: rgba(239, 68, 68, 0.16);
+	color: #fca5a5;
+	border: 1px solid rgba(239, 68, 68, 0.3);
+}
+.about-pill.muted {
+	background: rgba(148, 163, 184, 0.12);
+	color: #cbd5e1;
+	border-color: rgba(148, 163, 184, 0.22);
+}
+.about-desc {
+	font-size: 12.5px;
+	line-height: 1.55;
+	color: #cbd5e1;
+	margin: 0;
+}
+.about-links {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 2px;
+}
+.about-link {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 5px 10px;
+	border-radius: 7px;
+	border: 1px solid rgba(148, 163, 184, 0.24);
+	background: rgba(15, 23, 42, 0.65);
+	color: #e2e8f0;
+	font-size: 12px;
+	text-decoration: none;
+	transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.about-link:hover {
+	border-color: rgba(239, 68, 68, 0.65);
+	background: rgba(239, 68, 68, 0.14);
+	color: #ffffff;
+}
+.about-link.primary {
+	border-color: rgba(239, 68, 68, 0.75);
+	background: rgba(239, 68, 68, 0.22);
+	color: #fecaca;
+	font-weight: 600;
+}
+.about-link.primary:hover {
+	background: rgba(239, 68, 68, 0.36);
+	color: #ffffff;
+}
+.tab-dot {
+	display: inline-block;
+	width: 6px;
+	height: 6px;
+	border-radius: 999px;
+	background: #ef4444;
+	margin-left: 5px;
+	vertical-align: middle;
+}
+.update-actions {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-shrink: 0;
+}
+.update-status {
+	font-size: 12.5px;
+	font-weight: 600;
+}
+.update-status.ok { color: #86efac; }
+.update-status.new { color: #fca5a5; }
+.update-status.err { color: #fdba74; }
+.changelog-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+.changelog-more {
+	font-size: 11.5px;
+	color: #93c5fd;
+	text-decoration: none;
+}
+.changelog-more:hover {
+	text-decoration: underline;
+}
+.release-card {
+	background: rgba(15, 23, 42, 0.6);
+	border: 1px solid rgba(148, 163, 184, 0.14);
+	border-radius: 9px;
+	padding: 10px 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 7px;
+}
+.release-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+.release-ver {
+	font-size: 13px;
+	font-weight: 700;
+	color: #f8fafc;
+}
+.release-date {
+	font-size: 11px;
+	color: #94a3b8;
+}
+.release-sec-title {
+	font-size: 11px;
+	font-weight: 600;
+	color: #fca5a5;
+	text-transform: uppercase;
+	letter-spacing: 0.4px;
+	margin-bottom: 3px;
+}
+.release-list {
+	margin: 0;
+	padding-left: 16px;
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	font-size: 12px;
+	line-height: 1.45;
+	color: #cbd5e1;
+}
 ${SETTINGS_PREVIEW_STYLES}
 `;
 
@@ -394,11 +570,40 @@ export function SettingsPanel({
 	const [tab, setTab] = useState<TabId>('appearance');
 	const [mutedWordsDraft, setMutedWordsDraft] = useState(() => config.filter.mutedWords.join('\n'));
 	const [confirmReset, setConfirmReset] = useState(false);
+	const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+	const [checkingUpdate, setCheckingUpdate] = useState(false);
 	const backdropRef = useRef<HTMLDivElement>(null);
 	const contentRef = useRef<HTMLDivElement>(null);
 	const { appearance, motion, visibility, filter, translation, general } = config;
 	const locale = resolveLocale(general.language);
 	const tr = (key: I18nKey, params?: Record<string, string | number>) => t(key, params, locale);
+
+	const runUpdateCheck = async (force: boolean) => {
+		setCheckingUpdate(true);
+		try {
+			const res = (await browser.runtime.sendMessage({
+				type: 'checkUpdate',
+				force,
+			})) as UpdateCheckResult | undefined;
+			if (res && typeof res === 'object' && 'status' in res) {
+				setUpdateInfo(res);
+			}
+		} catch {
+			if (force) {
+				setUpdateInfo({
+					status: 'error',
+					currentVersion: pkg.version,
+					checkedAt: Date.now(),
+				});
+			}
+		} finally {
+			setCheckingUpdate(false);
+		}
+	};
+
+	useEffect(() => {
+		void runUpdateCheck(false);
+	}, []);
 
 	useEffect(() => {
 		const parsedDraft = mutedWordsDraft
@@ -476,6 +681,9 @@ export function SettingsPanel({
 							onClick={() => setTab(item.id)}
 						>
 							{tr(item.labelKey)}
+							{item.id === 'about' && updateInfo?.status === 'update_available' && (
+								<span class="tab-dot" aria-hidden="true" />
+							)}
 						</button>
 					))}
 				</div>
@@ -1170,6 +1378,152 @@ export function SettingsPanel({
 								</button>
 							</div>
 						</div>
+					)}
+
+					{tab === 'about' && (
+						<>
+							<div class="section">
+								<div class="about-hero">
+									<svg
+										class="about-icon"
+										xmlns="http://www.w3.org/2000/svg"
+										viewBox="0 0 128 128"
+										aria-hidden="true"
+									>
+										<defs>
+											<linearGradient id="ytcd-about-bg" x1="0" y1="0" x2="1" y2="1">
+												<stop offset="0%" stop-color="#ef4444" />
+												<stop offset="100%" stop-color="#dc2626" />
+											</linearGradient>
+										</defs>
+										<rect width="128" height="128" rx="28" fill="url(#ytcd-about-bg)" />
+										<rect x="20" y="30" width="70" height="14" rx="7" fill="#fff" opacity="0.95" />
+										<rect x="44" y="57" width="64" height="14" rx="7" fill="#fff" opacity="0.85" />
+										<rect x="24" y="84" width="52" height="14" rx="7" fill="#fff" opacity="0.7" />
+									</svg>
+									<div class="about-meta">
+										<div class="about-title-row">
+											<span class="about-title">YT Live Danmaku CC</span>
+											<span class="about-pill">v{pkg.version}</span>
+											<span class="about-pill muted">{pkg.license}</span>
+										</div>
+										<p class="about-desc">{tr('about.description')}</p>
+										<div class="about-links">
+											<a
+												class="about-link"
+												href={REPO_URL}
+												target="_blank"
+												rel="noopener noreferrer"
+											>
+												{tr('about.repo')} ↗
+											</a>
+											<a
+												class="about-link"
+												href={RELEASES_URL}
+												target="_blank"
+												rel="noopener noreferrer"
+											>
+												{tr('about.releases')} ↗
+											</a>
+											<a
+												class="about-link"
+												href={ISSUES_URL}
+												target="_blank"
+												rel="noopener noreferrer"
+											>
+												{tr('about.issues')} ↗
+											</a>
+										</div>
+									</div>
+								</div>
+							</div>
+
+							<div class="section">
+								<div class="section-title">{tr('about.updateSection')}</div>
+								<div class="row">
+									<div class="row-label">
+										<span
+											class={`update-status ${
+												checkingUpdate
+													? ''
+													: updateInfo?.status === 'update_available'
+														? 'new'
+														: updateInfo?.status === 'up_to_date'
+															? 'ok'
+															: updateInfo?.status === 'error'
+																? 'err'
+																: ''
+											}`}
+										>
+											{checkingUpdate
+												? tr('about.checkingUpdate')
+												: updateInfo?.status === 'update_available' && updateInfo.latestVersion
+													? tr('about.updateAvailable', { version: updateInfo.latestVersion })
+													: updateInfo?.status === 'up_to_date'
+														? tr('about.upToDate')
+														: updateInfo?.status === 'error'
+															? `${tr('about.updateFailed')}${updateInfo.error ? ` (${updateInfo.error})` : ''}`
+															: tr('about.checkUpdate')}
+										</span>
+										<span class="hint">{tr('about.updateHint')}</span>
+									</div>
+									<div class="update-actions">
+										{updateInfo?.status === 'update_available' && (
+											<a
+												class="about-link primary"
+												href={updateInfo.releaseUrl || RELEASES_URL}
+												target="_blank"
+												rel="noopener noreferrer"
+											>
+												{tr('about.downloadUpdate')} ↗
+											</a>
+										)}
+										<button
+											type="button"
+											class="btn"
+											disabled={checkingUpdate}
+											onClick={() => void runUpdateCheck(true)}
+										>
+											{checkingUpdate ? tr('about.checkingUpdate') : tr('about.checkUpdate')}
+										</button>
+									</div>
+								</div>
+							</div>
+
+							{RECENT_RELEASES.length > 0 && (
+								<div class="section">
+									<div class="changelog-header">
+										<div class="section-title">{tr('about.changelog')}</div>
+										<a
+											class="changelog-more"
+											href={CHANGELOG_URL}
+											target="_blank"
+											rel="noopener noreferrer"
+										>
+											{tr('about.viewAll')} ↗
+										</a>
+									</div>
+									{RECENT_RELEASES.map((rel) => (
+										<div key={rel.version} class="release-card">
+											<div class="release-head">
+												<span class="release-ver">v{rel.version}</span>
+												{rel.date && <span class="release-date">{rel.date}</span>}
+											</div>
+											{rel.sections.map((sec) => (
+												<div key={sec.title || 'items'}>
+													{sec.title && <div class="release-sec-title">{sec.title}</div>}
+													<ul class="release-list">
+														{sec.items.map((item) => (
+															<li key={item}>{item}</li>
+														))}
+													</ul>
+												</div>
+											))}
+										</div>
+									))}
+								</div>
+							)}
+						</>
 					)}
 				</div>
 			</div>
