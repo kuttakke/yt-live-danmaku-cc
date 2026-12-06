@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-06
+
 ### Added
 - Added an **Adaptive Window Scaling** toggle (`motion.adaptiveScale`, enabled by default) that smoothly scales font size and travel speed across mini Document PiP, normal/theater, and fullscreen player sizes based on your configured baseline.
 
