@@ -2,6 +2,8 @@ import type { DanmakuConfig } from '../types/config';
 import type { DanmakuMessage, MessageRun } from '../types/danmaku';
 
 export const RECT_TOLERANCE = 0.01;
+const REF_STAGE_WIDTH = 1280;
+const REF_STAGE_HEIGHT = 720;
 
 export interface MeasureTextContext {
 	font: string;
@@ -62,6 +64,30 @@ export function buildFont(
 	return `${style}${w} ${size}px ${family}`;
 }
 
+/**
+ * Computes CSS text outline properties. For subtle widths (<= 1px), uses a
+ * lightweight 4-way soft text-shadow instead of heavy `-webkit-text-stroke`
+ * to stay legible on bright video while avoiding harsh judder double-edges.
+ */
+export function buildCssTextOutline(
+	strokeWidth: number,
+	strokeBlur: number,
+	strokeColor: string,
+): { webkitTextStroke: string; textShadow: string } {
+	if (strokeWidth > 0 && strokeWidth <= 1) {
+		const d = `${strokeWidth}px`;
+		const blur = `${Math.max(1, strokeBlur)}px`;
+		return {
+			webkitTextStroke: '',
+			textShadow: `${d} 0 ${blur} ${strokeColor}, 0 ${d} ${blur} ${strokeColor}, 0 -${d} ${blur} ${strokeColor}, -${d} 0 ${blur} ${strokeColor}`,
+		};
+	}
+	return {
+		webkitTextStroke: strokeWidth > 0 ? `${strokeWidth * 2}px ${strokeColor}` : '',
+		textShadow: strokeBlur > 0 ? `0 0 ${strokeBlur}px ${strokeColor}` : '',
+	};
+}
+
 export function buildDisplayRuns(config: DanmakuConfig, msg: DanmakuMessage): MessageRun[] {
 	const runs: MessageRun[] = [];
 	if (msg.kind === 'text' && config.visibility.showAuthorName && msg.authorName) {
@@ -101,13 +127,43 @@ export function measureRunsWidth(
 	return Math.ceil(total);
 }
 
+export function resolveEffectiveFontSize(config: DanmakuConfig, stageHeight: number): number {
+	const base = config.appearance.fontSize;
+	if (!config.motion.adaptiveScale || stageHeight <= 0) return base;
+	// Gentle linear scale anchored at 720p (1.0x), clamped to [0.55x, 1.25x]
+	const scale = Math.max(0.55, Math.min(1.25, 0.4 + 0.6 * (stageHeight / REF_STAGE_HEIGHT)));
+	return Math.max(12, Math.round(base * scale));
+}
+
+export function resolveItemDurationMs(
+	config: DanmakuConfig,
+	stageWidth: number,
+	itemWidth: number,
+): number {
+	const { motion } = config;
+	if (motion.speedMode === 'speed' && motion.pxPerSec > 0) {
+		const speedScale =
+			motion.adaptiveScale && stageWidth > 0
+				? Math.max(0.65, Math.min(1.2, Math.sqrt(stageWidth / REF_STAGE_WIDTH)))
+				: 1;
+		return ((stageWidth + itemWidth) / (motion.pxPerSec * speedScale)) * 1000;
+	}
+	const baseMs = Math.max(1, motion.durationSec) * 1000;
+	if (!motion.adaptiveScale || stageWidth <= 0) return baseMs;
+	// Square-root scale anchored at 1280px width, clamped to [0.6x, 1.3x]
+	const timeScale = Math.max(0.6, Math.min(1.3, Math.sqrt(stageWidth / REF_STAGE_WIDTH)));
+	return baseMs * timeScale;
+}
+
 export function measureMessage(
 	mctx: MeasureTextContext | null,
 	config: DanmakuConfig,
 	msg: DanmakuMessage,
 	textExtraPad = 0,
+	fontSizeOverride?: number,
 ): { width: number; height: number } {
-	const { fontSize, lineHeight } = config.appearance;
+	const fontSize = fontSizeOverride ?? config.appearance.fontSize;
+	const { lineHeight } = config.appearance;
 	const rowH = fontSize * lineHeight;
 	if (msg.kind === 'text') {
 		const runs = buildDisplayRuns(config, msg);
@@ -144,9 +200,14 @@ export function measureMessage(
 	};
 }
 
-export function computeLaneCount(config: DanmakuConfig, stageHeight: number): number {
+export function computeLaneCount(
+	config: DanmakuConfig,
+	stageHeight: number,
+	fontSizeOverride?: number,
+): number {
 	const { appearance, motion } = config;
-	const lineHeight = appearance.fontSize * appearance.lineHeight;
+	const fontSize = fontSizeOverride ?? resolveEffectiveFontSize(config, stageHeight);
+	const lineHeight = fontSize * appearance.lineHeight;
 	const usableHeight = (stageHeight * Math.max(25, Math.min(100, motion.areaPercent))) / 100;
 	return motion.maxLines > 0
 		? motion.maxLines

@@ -8,6 +8,8 @@ import {
 	hexToRgba,
 	measureMessage,
 	pickLane,
+	resolveEffectiveFontSize,
+	resolveItemDurationMs,
 } from './engineCommon';
 import type { DanmakuEngine, DanmakuItemHandle, EngineStats } from './engineTypes';
 import { LRUCache } from './lruCache';
@@ -105,6 +107,8 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 	#dpr = 1;
 	#rafId = 0;
 	#rafWindow: Pick<Window, 'requestAnimationFrame' | 'cancelAnimationFrame'> | null = null;
+	#rafClockOffset: number | null = null;
+	#lastFrameNow: number | null = null;
 	#paused = false;
 	#pauseStartedAt = 0;
 	#lastAddMs = 0;
@@ -225,19 +229,17 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 
 		const t0 = this.#now();
 		const { appearance, motion } = this.#config;
-		const lineHeight = appearance.fontSize * appearance.lineHeight;
+		const fontSize = this.#getFontSize();
+		const lineHeight = fontSize * appearance.lineHeight;
 		const padX = Math.ceil(appearance.strokeWidth + appearance.strokeBlur + 3);
 		const padY = Math.ceil(appearance.strokeWidth + appearance.strokeBlur + 3);
 
-		const dims = measureMessage(this.#getMeasureCtx(), this.#config, msg);
+		const dims = measureMessage(this.#getMeasureCtx(), this.#config, msg, 0, fontSize);
 		const maxW = this.#getMaxWidth();
 		const itemWidth = Math.min(dims.width, maxW);
 		const itemHeight = dims.height;
 
-		const duration =
-			motion.speedMode === 'speed' && motion.pxPerSec > 0
-				? ((this.#width + itemWidth) / motion.pxPerSec) * 1000
-				: Math.max(1, motion.durationSec) * 1000;
+		const duration = resolveItemDurationMs(this.#config, this.#width, itemWidth);
 		const speed = (this.#width + itemWidth) / duration;
 		const usableHeight = (this.#height * Math.max(25, Math.min(100, motion.areaPercent))) / 100;
 
@@ -438,18 +440,29 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 		}
 	}
 
+	#getFontSize(): number {
+		return resolveEffectiveFontSize(this.#config, this.#height);
+	}
+
 	#getMaxWidth(): number {
-		const { fontSize, maxWidthPercent } = this.#config.appearance;
+		const fontSize = this.#getFontSize();
+		const { maxWidthPercent } = this.#config.appearance;
 		return Math.max(fontSize * 4, (this.#width * maxWidthPercent) / 100);
 	}
 
 	#updateItemDimensions(item: ActiveDanmaku): void {
-		const dims = measureMessage(this.#getMeasureCtx(), this.#config, item.message);
+		const dims = measureMessage(
+			this.#getMeasureCtx(),
+			this.#config,
+			item.message,
+			0,
+			this.#getFontSize(),
+		);
 		item.width = Math.min(dims.width, this.#getMaxWidth());
 	}
 
 	#recomputeLanes(): void {
-		const computedCount = computeLaneCount(this.#config, this.#height);
+		const computedCount = computeLaneCount(this.#config, this.#height, this.#getFontSize());
 		const prev = this.#lanes.length;
 		this.#lanes.length = computedCount;
 		for (let i = prev; i < computedCount; i++) {
@@ -557,6 +570,7 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 
 		const msg = item.message;
 		const { appearance, visibility } = this.#config;
+		const fontSize = this.#getFontSize();
 
 		if (msg.kind === 'text') {
 			const color = visibility.colors[msg.role] || '#ffffff';
@@ -566,7 +580,7 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 				runs,
 				item.padX,
 				item.padY + item.height / 2,
-				appearance.fontSize,
+				fontSize,
 				color,
 				true,
 				item,
@@ -576,11 +590,11 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 		}
 
 		// Rounded card rendering for SuperChat / SuperSticker / Membership / Gift / Poll
-		const headerFontSize = Math.round(appearance.fontSize * 0.78);
-		const bodyFontSize = Math.round(appearance.fontSize * 0.92);
+		const headerFontSize = Math.round(fontSize * 0.78);
+		const bodyFontSize = Math.round(fontSize * 0.92);
 		const headerH = Math.ceil(headerFontSize * 1.65);
 		const hasBody = msg.kind === 'paid_sticker' || msg.runs.length > 0;
-		const radius = Math.round(appearance.fontSize * 0.35);
+		const radius = Math.round(fontSize * 0.35);
 
 		ctx.save();
 		drawRoundedRect(ctx, item.padX, item.padY, item.width, item.height, radius);
@@ -607,7 +621,7 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 		);
 
 		if (msg.kind === 'paid_sticker' && msg.stickerUrl) {
-			const stickerSize = appearance.fontSize * 2.2;
+			const stickerSize = fontSize * 2.2;
 			const cached = this.#imageCache.get(msg.stickerUrl);
 			if (cached?.complete && cached.naturalWidth > 0) {
 				ctx.drawImage(
@@ -679,15 +693,43 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 		return null;
 	}
 
+	#resolveFrameNow(rafTs?: number): number {
+		const wallNow = this.#now();
+		if (typeof rafTs !== 'number' || !Number.isFinite(rafTs)) {
+			this.#lastFrameNow = wallNow;
+			return wallNow;
+		}
+		if (this.#rafClockOffset === null) {
+			this.#rafClockOffset = wallNow - rafTs;
+			this.#lastFrameNow = wallNow;
+			return wallNow;
+		}
+		let frameNow = rafTs + this.#rafClockOffset;
+		const drift = wallNow - frameNow;
+		if (Math.abs(drift) > 100) {
+			// Re-anchor after tab sleep, debugger pause, PiP migration, or jumped test clocks.
+			this.#rafClockOffset = wallNow - rafTs;
+			this.#lastFrameNow = wallNow;
+			return wallNow;
+		}
+		// Gently bleed small clock drift while keeping frame steps locked to VSync deltas.
+		this.#rafClockOffset += drift * 0.02;
+		if (this.#lastFrameNow !== null && frameNow < this.#lastFrameNow) {
+			frameNow = this.#lastFrameNow;
+		}
+		this.#lastFrameNow = frameNow;
+		return frameNow;
+	}
+
 	#ensureLoop(): void {
 		if (this.#rafId || this.#paused || this.#items.length === 0) return;
 		const target = this.#getRafTarget();
 		if (!target) return;
 		this.#rafWindow = target;
-		const tick = () => {
+		const tick = (rafTs: number) => {
 			this.#rafId = 0;
 			if (this.#paused) return;
-			this.renderFrame(this.#now());
+			this.renderFrame(this.#resolveFrameNow(rafTs));
 			if (this.#items.length > 0 && !this.#paused) {
 				const nextTarget = this.#getRafTarget();
 				if (nextTarget) {
@@ -708,5 +750,7 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 		}
 		this.#rafId = 0;
 		this.#rafWindow = null;
+		this.#rafClockOffset = null;
+		this.#lastFrameNow = null;
 	}
 }

@@ -34,6 +34,8 @@ export const zhCN = {
 	'motion.speedPx': '固定像素速度',
 	'motion.durationSec': '过屏时长',
 	'motion.pxPerSec': '移动速度',
+	'motion.adaptiveScale': '随窗口尺寸自适应缩放',
+	'motion.adaptiveScaleHint': '小窗画中画自动缩小字号并加快过屏，全屏时温和放大防抖',
 	'motion.layoutSection': '轨道与密度',
 	'motion.areaPercent': '显示区域高度',
 	'motion.limit': '最大同屏弹幕数（0 为不限）',

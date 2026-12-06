@@ -36,6 +36,8 @@ export const ja: I18nMessages = {
 	'motion.speedPx': 'ピクセル速度を固定',
 	'motion.durationSec': '画面通過時間',
 	'motion.pxPerSec': '移動速度',
+	'motion.adaptiveScale': 'ウィンドウサイズに自動最適化',
+	'motion.adaptiveScaleHint': 'PiP小窓・通常・全画面に応じて文字サイズと通過速度を自動調整',
 	'motion.layoutSection': 'レーンと密度',
 	'motion.areaPercent': '表示エリアの高さ',
 	'motion.limit': '同時表示数の上限（0 で無制限）',

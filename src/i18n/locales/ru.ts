@@ -36,6 +36,9 @@ export const ru: I18nMessages = {
 	'motion.speedPx': 'Фикс. скорость (px/s)',
 	'motion.durationSec': 'Время прохода экрана',
 	'motion.pxPerSec': 'Скорость движения',
+	'motion.adaptiveScale': 'Адаптация к размеру окна',
+	'motion.adaptiveScaleHint':
+		'Автоматически подстраивает размер шрифта и скорость для PiP, обычного и полноэкранного режима',
 	'motion.layoutSection': 'Дорожки и плотность',
 	'motion.areaPercent': 'Высота области показа',
 	'motion.limit': 'Макс. на экране (0 = без лимита)',

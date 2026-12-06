@@ -1,3 +1,4 @@
+import { buildCssTextOutline } from '../core/engineCommon';
 import { resolveLocale, t } from '../i18n';
 import type { DanmakuConfig } from '../types/config';
 
@@ -154,20 +155,19 @@ function hexToRgba(hex: string, alpha: number): string {
 export function AppearancePreview({ config }: { config: DanmakuConfig }) {
 	const { appearance, visibility } = config;
 	const locale = resolveLocale(config.general.language);
+	const outline = buildCssTextOutline(
+		appearance.strokeWidth,
+		appearance.strokeBlur,
+		appearance.strokeColor,
+	);
 	const lineStyle = (color: string) => ({
 		fontSize: `${appearance.fontSize}px`,
 		lineHeight: String(appearance.lineHeight),
 		fontWeight: String(appearance.fontWeight),
 		fontFamily: appearance.fontFamily,
 		color,
-		webkitTextStroke:
-			appearance.strokeWidth > 0
-				? `${appearance.strokeWidth * 2}px ${appearance.strokeColor}`
-				: 'none',
-		textShadow:
-			appearance.strokeBlur > 0
-				? `0 0 ${appearance.strokeBlur}px ${appearance.strokeColor}`
-				: 'none',
+		webkitTextStroke: outline.webkitTextStroke || 'none',
+		textShadow: outline.textShadow || 'none',
 	});
 
 	return (

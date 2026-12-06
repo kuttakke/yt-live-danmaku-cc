@@ -36,6 +36,8 @@ export const ko: I18nMessages = {
 	'motion.speedPx': '픽셀 속도 고정',
 	'motion.durationSec': '화면 통과 시간',
 	'motion.pxPerSec': '이동 속도',
+	'motion.adaptiveScale': '창 크기 자동 맞춤',
+	'motion.adaptiveScaleHint': 'PiP 소창·일반·전체 화면에 맞춰 글꼴 크기와 통과 속도를 자동 조절',
 	'motion.layoutSection': '레인 및 밀도',
 	'motion.areaPercent': '표시 영역 높이',
 	'motion.limit': '최대 동시 표시 수 (0 = 무제한)',

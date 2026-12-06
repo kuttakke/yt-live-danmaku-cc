@@ -129,8 +129,8 @@ describe('CssDanmakuEngine', () => {
 		expect(engine.tryMergeDuplicate(makeTextMsg('c2', 'hello css'))).toBe(true);
 		expect(engine.count).toBe(1);
 
-		// Hit test & pause/resume single item
-		now = 5000;
+		// Hit test & pause/resume single item (midpoint of default 11s duration)
+		now = 6500;
 		const hit = engine.hitTest(500, 12);
 		expect(hit).not.toBeNull();
 		if (hit) {
@@ -211,5 +211,172 @@ describe('CssDanmakuEngine', () => {
 		engine.reattach();
 		expect(animInPip?.cancelled).toBe(true);
 		expect(el.lastAnimation?.timeline).toBe(mainTimeline);
+	});
+
+	it('applies opacity per-item instead of on the container and batches mounts in rAF', () => {
+		let now = 1000;
+		const rafQueue: FrameRequestCallback[] = [];
+		const cancelled: number[] = [];
+		let nextId = 1;
+		const mockView = {
+			requestAnimationFrame(cb: FrameRequestCallback) {
+				rafQueue.push(cb);
+				return nextId++;
+			},
+			cancelAnimationFrame(id: number) {
+				cancelled.push(id);
+			},
+		};
+		const container = createMockElement('div');
+		const doc = {
+			defaultView: mockView,
+			createElement: (tag: string) => {
+				const child = createMockElement(tag);
+				child.ownerDocument = doc;
+				return child;
+			},
+			createTextNode: (text: string) => text,
+		};
+		container.ownerDocument = doc;
+
+		const cfg = structuredClone(DEFAULT_CONFIG);
+		cfg.appearance.opacity = 0.8;
+		const engine = new CssDanmakuEngine(cfg, {
+			container: container as unknown as HTMLDivElement,
+			now: () => now,
+		});
+		engine.resize(1000, 500);
+		engine.updateConfig(cfg);
+		expect(container.style.opacity).toBe('');
+
+		// Two items added in the same frame share one rAF mount flush
+		expect(engine.add(makeTextMsg('b1', 'batch one'))).toBe(true);
+		expect(engine.add(makeTextMsg('b2', 'batch two'))).toBe(true);
+		expect(rafQueue).toHaveLength(1);
+		expect(container.children).toHaveLength(0);
+
+		now = 1016;
+		rafQueue.shift()?.(16);
+		expect(container.children).toHaveLength(2);
+		const firstEl = container.children[0] as MockElement;
+		expect(firstEl.style.opacity).toBe('0.8');
+		expect(firstEl.lastAnimation).not.toBeNull();
+
+		// Updating config opacity updates active items while keeping container opaque
+		const nextCfg = structuredClone(cfg);
+		nextCfg.appearance.opacity = 0.6;
+		engine.updateConfig(nextCfg);
+		expect(container.style.opacity).toBe('');
+		expect(firstEl.style.opacity).toBe('0.6');
+
+		// Clearing cancels any pending mount rAF
+		expect(engine.add(makeTextMsg('b3', 'batch three'))).toBe(true);
+		expect(rafQueue).toHaveLength(1);
+		engine.clear();
+		expect(cancelled).toHaveLength(1);
+		expect(engine.count).toBe(0);
+	});
+
+	it('reuses finished DOM elements from the pool and uses soft text-shadow for subtle strokes', () => {
+		const now = 1000;
+		const container = createMockElement('div');
+		const doc = {
+			createElement: (tag: string) => {
+				const child = createMockElement(tag);
+				child.ownerDocument = doc;
+				return child;
+			},
+			createTextNode: (text: string) => text,
+		};
+		container.ownerDocument = doc;
+
+		const cfg = structuredClone(DEFAULT_CONFIG);
+		const engine = new CssDanmakuEngine(cfg, {
+			container: container as unknown as HTMLDivElement,
+			now: () => now,
+		});
+		engine.resize(1000, 500);
+
+		// Default strokeWidth=1 uses soft 4-way text-shadow without -webkit-text-stroke
+		expect(engine.add(makeTextMsg('pool1', 'first'))).toBe(true);
+		const firstEl = container.children[0] as MockElement;
+		expect(firstEl.style.webkitTextStroke).toBe('');
+		expect(firstEl.style.textShadow).toContain('1px 0 1px #000000');
+
+		// Finish first item so its element returns to the pool
+		firstEl.lastAnimation?.onfinish?.();
+		expect(engine.count).toBe(0);
+
+		// Adding another item reuses the pooled element
+		expect(engine.add(makeTextMsg('pool2', 'second'))).toBe(true);
+		const secondEl = container.children[1] as MockElement;
+		expect(secondEl).toBe(firstEl);
+
+		// Thicker stroke (> 1px) falls back to -webkit-text-stroke
+		const thickCfg = structuredClone(cfg);
+		thickCfg.appearance.strokeWidth = 2;
+		thickCfg.appearance.strokeBlur = 0;
+		engine.updateConfig(thickCfg);
+		expect(engine.add(makeTextMsg('thick1', 'thick outline'))).toBe(true);
+		const thickEl = container.children[2] as MockElement;
+		expect(thickEl.style.webkitTextStroke).toBe('4px #000000');
+		expect(thickEl.style.textShadow).toBe('');
+	});
+
+	it('adaptively scales font size and duration for mini PiP vs reference vs fullscreen', () => {
+		const now = 1000;
+		const container = createMockElement('div');
+		const cfg = structuredClone(DEFAULT_CONFIG);
+		cfg.appearance.fontSize = 28;
+		cfg.motion.durationSec = 11;
+		cfg.motion.adaptiveScale = true;
+
+		const engine = new CssDanmakuEngine(cfg, {
+			container: container as unknown as HTMLDivElement,
+			now: () => now,
+		});
+
+		// Mini PiP (480x270): smaller font and shorter duration
+		engine.resize(480, 270);
+		engine.add(makeTextMsg('s-pip', 'pip'));
+		const pipEl = container.children[0] as MockElement;
+		const pipFont = Number.parseInt(pipEl.style.fontSize ?? '0', 10);
+		const pipDuration = Number(pipEl.lastAnimation?.options.duration ?? 0);
+		expect(pipFont).toBeLessThan(28);
+		expect(pipFont).toBeGreaterThanOrEqual(15);
+		expect(pipDuration).toBeLessThan(11000);
+		expect(pipDuration).toBeGreaterThanOrEqual(6600);
+
+		// Reference 720p (1280x720): exact 1.0x
+		engine.clear();
+		container.children.length = 0;
+		engine.resize(1280, 720);
+		engine.add(makeTextMsg('s-ref', 'ref'));
+		const refEl = container.children[0] as MockElement;
+		expect(refEl.style.fontSize).toBe('28px');
+		expect(refEl.lastAnimation?.options.duration).toBe(11000);
+
+		// Fullscreen 1080p (1920x1080): larger font and slightly longer duration
+		engine.clear();
+		container.children.length = 0;
+		engine.resize(1920, 1080);
+		engine.add(makeTextMsg('s-fs', 'fullscreen'));
+		const fsEl = container.children[0] as MockElement;
+		const fsFont = Number.parseInt(fsEl.style.fontSize ?? '0', 10);
+		const fsDuration = Number(fsEl.lastAnimation?.options.duration ?? 0);
+		expect(fsFont).toBeGreaterThan(28);
+		expect(fsDuration).toBeGreaterThan(11000);
+
+		// Disabled: uses exact configured values even at mini PiP size
+		const offCfg = structuredClone(cfg);
+		offCfg.motion.adaptiveScale = false;
+		engine.updateConfig(offCfg);
+		engine.clear();
+		container.children.length = 0;
+		engine.resize(480, 270);
+		engine.add(makeTextMsg('s-off', 'fixed'));
+		const offEl = container.children[0] as MockElement;
+		expect(offEl.style.fontSize).toBe('28px');
+		expect(offEl.lastAnimation?.options.duration).toBe(11000);
 	});
 });

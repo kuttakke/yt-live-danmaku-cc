@@ -36,6 +36,9 @@ export const en: I18nMessages = {
 	'motion.speedPx': 'Fixed Speed (px/s)',
 	'motion.durationSec': 'Screen Duration',
 	'motion.pxPerSec': 'Scroll Speed',
+	'motion.adaptiveScale': 'Adaptive Window Scaling',
+	'motion.adaptiveScaleHint':
+		'Automatically scales font size and travel time for mini PiP, normal, and fullscreen',
 	'motion.layoutSection': 'Lanes & Density',
 	'motion.areaPercent': 'Display Area Height',
 	'motion.limit': 'Max On-Screen Items (0 = unlimited)',

@@ -39,6 +39,8 @@ export interface MotionConfig {
 	reverseX: boolean;
 	/** Maximum simultaneous active items (0 = unlimited). */
 	limit: number;
+	/** Scale font size and travel speed smoothly with player dimensions. */
+	adaptiveScale: boolean;
 }
 
 export interface VisibilityConfig {
@@ -127,14 +129,14 @@ export const DEFAULT_CONFIG: DanmakuConfig = {
 		fontFamily: 'system-ui, -apple-system, "Segoe UI", sans-serif',
 		fontWeight: 600,
 		opacity: 0.95,
-		strokeWidth: 1.5,
+		strokeWidth: 1,
 		strokeColor: '#000000',
-		strokeBlur: 2,
+		strokeBlur: 1,
 		cardBgOpacity: 0.82,
 		maxWidthPercent: 85,
 	},
 	motion: {
-		durationSec: 8,
+		durationSec: 11,
 		pxPerSec: 180,
 		speedMode: 'duration',
 		areaPercent: 100,
@@ -144,6 +146,7 @@ export const DEFAULT_CONFIG: DanmakuConfig = {
 		fromBottom: false,
 		reverseX: false,
 		limit: 300,
+		adaptiveScale: true,
 	},
 	visibility: {
 		normal: true,

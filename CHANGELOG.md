@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Added an **Adaptive Window Scaling** toggle (`motion.adaptiveScale`, enabled by default) that smoothly scales font size and travel speed across mini Document PiP, normal/theater, and fullscreen player sizes based on your configured baseline.
+
+### Changed
+- Optimized CSS rendering smoothness on mixed-refresh-rate multi-monitor setups: moved opacity from the full-player container to per-item elements (avoiding full-viewport intermediate RenderSurfaces), batched DOM mounts per `requestAnimationFrame` with integer pixel alignment, added DOM element pooling, and switched subtle text outlines (`<= 1px`) to lightweight 4-way `text-shadow`.
+- Aligned Canvas engine frame stepping to VSync `requestAnimationFrame` timestamps to reduce main-thread scheduling jitter while preserving Document PiP clock compatibility.
+- Adjusted default scrolling duration from `8s` to `11s`, default outline width from `1.5px` to `1px`, and default outline blur from `2px` to `1px` for smoother motion and cleaner readability out of the box.
+
 ## [0.1.3] - 2026-12-04
 
 ### Added

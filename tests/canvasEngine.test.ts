@@ -122,7 +122,7 @@ describe('CanvasDanmakuEngine', () => {
 		expect(engine.tryMergeDuplicate(makeTextMsg('dup2', '66666'))).toBe(true);
 		expect(engine.count).toBe(1);
 
-		now = 5000;
+		now = 6500;
 		const hit = engine.hitTest(500, 12);
 		expect(hit).not.toBeNull();
 		if (hit) {
@@ -245,5 +245,62 @@ describe('CanvasDanmakuEngine', () => {
 		pipTick?.(16);
 		expect(engine.count).toBe(1);
 		expect(pipCallbacks.size).toBe(1);
+	});
+
+	it('uses VSync-aligned rAF deltas to smooth out main-thread wakeup jitter', () => {
+		let now = 1000;
+		const pendingCbs: FrameRequestCallback[] = [];
+		const mockView = {
+			requestAnimationFrame(cb: FrameRequestCallback) {
+				pendingCbs.push(cb);
+				return pendingCbs.length;
+			},
+			cancelAnimationFrame() {
+				pendingCbs.length = 0;
+			},
+		};
+		const canvas = makeMockCanvas();
+		Object.defineProperty(canvas, 'ownerDocument', {
+			value: { defaultView: mockView },
+			writable: true,
+			configurable: true,
+		});
+
+		const engine = new CanvasDanmakuEngine(structuredClone(DEFAULT_CONFIG), {
+			canvas,
+			surfaceFactory: () => makeMockCanvas(),
+			now: () => now,
+		});
+		engine.resize(1000, 500, 1);
+		engine.add(makeTextMsg('vsync1', 'smooth'));
+
+		const getLastDrawX = () => {
+			const draws = canvas.calls.filter((c) => c.op === 'drawImage');
+			return draws.at(-1)?.args[1] as number;
+		};
+
+		// Frame 1: anchor at rafTs=100, wallNow=1000
+		canvas.calls.length = 0;
+		pendingCbs.shift()?.(100);
+		const x1 = getLastDrawX();
+
+		// Frame 2: VSync +16ms, but main thread woke up +6ms late (wallNow=1022)
+		now = 1022;
+		canvas.calls.length = 0;
+		pendingCbs.shift()?.(116);
+		const x2 = getLastDrawX();
+
+		// Frame 3: VSync +16ms, main thread woke up on time (wallNow=1032)
+		now = 1032;
+		canvas.calls.length = 0;
+		pendingCbs.shift()?.(132);
+		const x3 = getLastDrawX();
+
+		const dx1 = x1 - x2;
+		const dx2 = x2 - x3;
+		// Without VSync alignment, dx1/dx2 would be 22ms vs 10ms (>2x difference);
+		// with VSync alignment, both steps are ~16ms (within 5% of each other).
+		expect(dx1).toBeGreaterThan(0);
+		expect(Math.abs(dx1 - dx2) / dx1).toBeLessThan(0.05);
 	});
 });

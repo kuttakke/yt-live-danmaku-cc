@@ -902,6 +902,18 @@ export function SettingsPanel({
 										</div>
 									</div>
 								)}
+								<div class="row">
+									<div class="row-label">
+										<span>{tr('motion.adaptiveScale')}</span>
+										<span class="hint">{tr('motion.adaptiveScaleHint')}</span>
+									</div>
+									<input
+										type="checkbox"
+										class="switch"
+										checked={motion.adaptiveScale}
+										onChange={(e) => onUpdate('motion', { adaptiveScale: e.currentTarget.checked })}
+									/>
+								</div>
 							</div>
 
 							<div class="section">

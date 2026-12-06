@@ -382,7 +382,9 @@ export default defineContentScript({
 		};
 
 		const mountEngineLayer = (player: HTMLElement) => {
-			engine.element.style.cssText = `position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:12;opacity:${configStore.current.appearance.opacity};`;
+			engine.element.style.cssText =
+				'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:12;';
+			engine.updateConfig(configStore.current);
 			const uiHost = player.querySelector('#yt-cd-ui-host');
 			if (uiHost) {
 				player.insertBefore(engine.element, uiHost);
