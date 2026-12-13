@@ -63,7 +63,7 @@ export class PipController {
 	async toggle(
 		player: HTMLElement,
 		onResize?: () => void,
-		onWindowOpen?: (pipWin: Window) => void,
+		onWindowOpen?: (pipWin: Window, signal: AbortSignal) => void,
 		fitLabel = 'Fit to video',
 	): Promise<void> {
 		const docPip = getDocPip();
@@ -147,35 +147,41 @@ export class PipController {
 			fitBtn.style.display = show ? 'inline-flex' : 'none';
 		};
 
-		fitBtn.addEventListener('click', (e) => {
-			e.preventDefault();
-			e.stopPropagation();
-			const ratio = getVideoAspectRatio(player);
-			if (!ratio) return;
-			const innerW = pipWin.innerWidth;
-			const innerH = pipWin.innerHeight;
-			if (innerW <= 0 || innerH <= 0) return;
-			const chromeW = Math.max(0, pipWin.outerWidth - innerW);
-			const chromeH = Math.max(0, pipWin.outerHeight - innerH);
-			const winRatio = innerW / innerH;
-			let targetInnerW = innerW;
-			let targetInnerH = innerH;
-			if (winRatio < ratio) {
-				targetInnerH = Math.round(innerW / ratio);
-			} else {
-				targetInnerW = Math.round(innerH * ratio);
-				if (targetInnerW < 320) {
-					targetInnerW = innerW;
+		const { signal } = this.#pipAbort;
+
+		fitBtn.addEventListener(
+			'click',
+			(e) => {
+				e.preventDefault();
+				e.stopPropagation();
+				const ratio = getVideoAspectRatio(player);
+				if (!ratio) return;
+				const innerW = pipWin.innerWidth;
+				const innerH = pipWin.innerHeight;
+				if (innerW <= 0 || innerH <= 0) return;
+				const chromeW = Math.max(0, pipWin.outerWidth - innerW);
+				const chromeH = Math.max(0, pipWin.outerHeight - innerH);
+				const winRatio = innerW / innerH;
+				let targetInnerW = innerW;
+				let targetInnerH = innerH;
+				if (winRatio < ratio) {
 					targetInnerH = Math.round(innerW / ratio);
+				} else {
+					targetInnerW = Math.round(innerH * ratio);
+					if (targetInnerW < 320) {
+						targetInnerW = innerW;
+						targetInnerH = Math.round(innerW / ratio);
+					}
 				}
-			}
-			pipWin.resizeTo(targetInnerW + chromeW, targetInnerH + chromeH);
-			syncFitButton();
-		});
+				pipWin.resizeTo(targetInnerW + chromeW, targetInnerH + chromeH);
+				syncFitButton();
+			},
+			{ signal },
+		);
 		pipWin.document.body.append(fitBtn);
 
 		const videoEl = player.querySelector<HTMLVideoElement>('video');
-		videoEl?.addEventListener('resize', syncFitButton, { signal: this.#pipAbort.signal });
+		videoEl?.addEventListener('resize', syncFitButton, { signal });
 
 		// YouTube's player binds its mouseup/pointerup listener on the main window, so a
 		// mousedown inside the Document PiP window never sees mouseup and triggers YouTube's
@@ -186,8 +192,8 @@ export class PipController {
 			e.stopPropagation();
 			e.stopImmediatePropagation();
 		};
-		pipWin.document.addEventListener('pointerdown', blockHold2x, { capture: true });
-		pipWin.document.addEventListener('mousedown', blockHold2x, { capture: true });
+		pipWin.document.addEventListener('pointerdown', blockHold2x, { capture: true, signal });
+		pipWin.document.addEventListener('mousedown', blockHold2x, { capture: true, signal });
 		pipWin.document.addEventListener(
 			'click',
 			(e) => {
@@ -203,43 +209,56 @@ export class PipController {
 					video.pause();
 				}
 			},
-			{ capture: true },
+			{ capture: true, signal },
 		);
-		pipWin.document.addEventListener('keydown', (e) => {
-			if (isInteractiveTarget(e.target)) return;
-			const video = player.querySelector<HTMLVideoElement>('video');
-			if (!video) return;
-			if (e.code === 'Space' || e.key.toLowerCase() === 'k') {
-				e.preventDefault();
-				if (video.paused) void video.play();
-				else video.pause();
-			} else if (e.key === 'ArrowLeft') {
-				e.preventDefault();
-				video.currentTime = Math.max(0, video.currentTime - 5);
-			} else if (e.key === 'ArrowRight') {
-				e.preventDefault();
-				video.currentTime = Math.min(video.duration || Infinity, video.currentTime + 5);
-			}
-		});
+		pipWin.document.addEventListener(
+			'keydown',
+			(e) => {
+				if (isInteractiveTarget(e.target)) return;
+				const video = player.querySelector<HTMLVideoElement>('video');
+				if (!video) return;
+				if (e.code === 'Space' || e.key.toLowerCase() === 'k') {
+					e.preventDefault();
+					if (video.paused) void video.play();
+					else video.pause();
+				} else if (e.key === 'ArrowLeft') {
+					e.preventDefault();
+					video.currentTime = Math.max(0, video.currentTime - 5);
+				} else if (e.key === 'ArrowRight') {
+					e.preventDefault();
+					video.currentTime = Math.min(video.duration || Infinity, video.currentTime + 5);
+				}
+			},
+			{ signal },
+		);
 
-		pipWin.addEventListener('resize', () => {
-			syncFitButton();
-			this.#onResize?.();
-		});
-		pipWin.document.addEventListener('visibilitychange', () => {
-			if (pipWin.document.visibilityState === 'visible') {
+		pipWin.addEventListener(
+			'resize',
+			() => {
 				syncFitButton();
 				this.#onResize?.();
-			}
-		});
+			},
+			{ signal },
+		);
+		pipWin.document.addEventListener(
+			'visibilitychange',
+			() => {
+				if (pipWin.document.visibilityState === 'visible') {
+					syncFitButton();
+					this.#onResize?.();
+				}
+			},
+			{ signal },
+		);
 		pipWin.addEventListener('pagehide', () => this.#restore(), { once: true });
-		onWindowOpen?.(pipWin);
+		onWindowOpen?.(pipWin, signal);
 		syncFitButton();
 		this.#onResize?.();
 	}
 
 	#restore(): void {
 		const onResize = this.#onResize;
+		this.#onResize = undefined;
 		this.#active = false;
 		this.#pipWin = null;
 		this.#fitBtn = null;

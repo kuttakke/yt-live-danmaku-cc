@@ -30,6 +30,7 @@ export interface DanmakuEngine {
 	setItemPaused(item: DanmakuItemHandle, paused: boolean): void;
 	togglePauseItem(item: DanmakuItemHandle): void;
 	setPaused(paused: boolean): void;
+	seekBy(deltaMs: number): void;
 	reattach?(): void;
 	clear(): void;
 }

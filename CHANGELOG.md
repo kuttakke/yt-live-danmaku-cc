@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Improved progress bar seeking experience across both CSS and Canvas engines: short forward/backward seeks now reposition surviving on-screen danmaku to their exact elapsed positions while pruning out-of-range items and deduplicating overlapping messages, and large seeks clear the screen naturally.
+
+### Fixed
+- Fixed danmaku piling up in the top-left corner and high memory usage after watching in Picture-in-Picture with the YouTube tab in the background: prevented unbounded `#pendingMount` leaks, purged foreign-document pooled DOM nodes and PiP listeners on window close, added offscreen fallback transforms and periodic expiry sweeps, and guarded native Video PiP / hidden document visibility transitions.
+
 ## [0.1.4] - 2026-12-06
 
 ### Added

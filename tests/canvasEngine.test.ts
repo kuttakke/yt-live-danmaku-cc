@@ -303,4 +303,70 @@ describe('CanvasDanmakuEngine', () => {
 		expect(dx1).toBeGreaterThan(0);
 		expect(Math.abs(dx1 - dx2) / dx1).toBeLessThan(0.05);
 	});
+
+	it('skips hidden documents and prunes expired items on reattach', () => {
+		let now = 1000;
+		const canvas = makeMockCanvas();
+		const doc: { visibilityState: DocumentVisibilityState } = { visibilityState: 'hidden' };
+		Object.defineProperty(canvas, 'ownerDocument', {
+			value: doc,
+			writable: true,
+			configurable: true,
+		});
+
+		const engine = new CanvasDanmakuEngine(structuredClone(DEFAULT_CONFIG), {
+			canvas,
+			surfaceFactory: () => makeMockCanvas(),
+			now: () => now,
+		});
+		engine.resize(1000, 500, 1);
+
+		expect(engine.add(makeTextMsg('hidden1', 'should skip'))).toBe(false);
+		expect(engine.count).toBe(0);
+
+		doc.visibilityState = 'visible';
+		expect(engine.add(makeTextMsg('vis1', 'active'))).toBe(true);
+		expect(engine.count).toBe(1);
+
+		now = 30000;
+		engine.reattach();
+		expect(engine.count).toBe(0);
+	});
+
+	it('advances or rewinds active items on seekBy and removes out-of-range items', () => {
+		let now = 1000;
+		const canvas = makeMockCanvas();
+		const cfg = structuredClone(DEFAULT_CONFIG);
+		cfg.motion.durationSec = 10;
+		cfg.motion.adaptiveScale = false;
+
+		const engine = new CanvasDanmakuEngine(cfg, {
+			canvas,
+			surfaceFactory: () => makeMockCanvas(),
+			now: () => now,
+		});
+		engine.resize(1000, 500, 1);
+
+		// Add item A at t=1000, item B at t=7000
+		engine.add(makeTextMsg('a', 'older item'));
+		now = 7000;
+		engine.add(makeTextMsg('b', 'newer item'));
+
+		// At t=9000: A elapsed 8s, B elapsed 2s -> forward seek +3s drops A and keeps B
+		now = 9000;
+		engine.seekBy(3000);
+		expect(engine.has('a')).toBe(false);
+		expect(engine.has('b')).toBe(true);
+
+		// Add item C at t=9000, advance to t=10000 -> backward seek -3s drops C and keeps B
+		engine.add(makeTextMsg('c', 'just arrived'));
+		now = 10000;
+		engine.seekBy(-3000);
+		expect(engine.has('c')).toBe(false);
+		expect(engine.has('b')).toBe(true);
+
+		// Large backward seek clears everything
+		engine.seekBy(-20000);
+		expect(engine.count).toBe(0);
+	});
 });

@@ -53,6 +53,7 @@ const LAYER_STYLES = `
 	position: absolute;
 	left: 0;
 	top: 0;
+	transform: translate3d(-99999px, 0, 0);
 	white-space: nowrap;
 	pointer-events: none;
 	user-select: none;
@@ -117,9 +118,10 @@ export class CssDanmakuEngine implements DanmakuEngine {
 	#itemsById = new Map<string, CssActiveDanmaku>();
 	#lanes: Set<CssActiveDanmaku>[] = [];
 	#elPool: HTMLDivElement[] = [];
-	#pendingMount: CssActiveDanmaku[] = [];
+	#pendingMount = new Set<CssActiveDanmaku>();
 	#mountRafId = 0;
 	#mountRafWindow: Pick<Window, 'requestAnimationFrame' | 'cancelAnimationFrame'> | null = null;
+	#pruneTimer: ReturnType<typeof setInterval> | null = null;
 
 	#width = 0;
 	#height = 0;
@@ -245,6 +247,8 @@ export class CssDanmakuEngine implements DanmakuEngine {
 		if (!this.#config.general.enabled) return false;
 		if (!msg.id || this.#itemsById.has(msg.id)) return false;
 		if (this.#width <= 0 || this.#height <= 0) return false;
+		const doc = this.#getStageDocument();
+		if (doc.visibilityState === 'hidden') return false;
 
 		const t0 = this.#now();
 		this.#pruneExpired(t0);
@@ -276,7 +280,6 @@ export class CssDanmakuEngine implements DanmakuEngine {
 			now: t0,
 		});
 
-		const doc = this.#stage.ownerDocument ?? document;
 		const el = this.#acquireElement(doc);
 		el.className = 'dm-item';
 		el.style.maxWidth = `${maxW}px`;
@@ -317,11 +320,12 @@ export class CssDanmakuEngine implements DanmakuEngine {
 		if (this.#itemsById.has(msg.id)) {
 			const rafTarget = this.#getRafTarget();
 			if (rafTarget) {
-				this.#pendingMount.push(item);
+				this.#pendingMount.add(item);
 				this.#scheduleMountFlush(rafTarget);
 			} else {
 				this.#mountItem(item);
 			}
+			this.#ensurePruneTimer();
 		}
 
 		this.#lastAddMs = this.#now() - t0;
@@ -391,6 +395,7 @@ export class CssDanmakuEngine implements DanmakuEngine {
 		this.#paused = paused;
 		if (paused) {
 			this.#pauseStartedAt = now;
+			this.#stopPruneTimer();
 			for (const item of this.#items) {
 				item.animation?.pause();
 			}
@@ -403,27 +408,64 @@ export class CssDanmakuEngine implements DanmakuEngine {
 				}
 			}
 			this.#pauseStartedAt = 0;
+			this.#ensurePruneTimer();
 		}
 	}
 
-	reattach(): void {
+	seekBy(deltaMs: number): void {
+		if (!Number.isFinite(deltaMs) || Math.abs(deltaMs) < 50) return;
 		this.#flushPendingMounts();
 		const now = this.#now();
 		const effectiveNow = this.#paused ? this.#pauseStartedAt : now;
 		for (let i = this.#items.length - 1; i >= 0; i--) {
 			const item = this.#items[i];
+			if (!item) continue;
+			const itemNow = item.paused ? item.pausedAt : effectiveNow;
+			const newElapsed = Math.max(0, itemNow - item.createdAt) + deltaMs;
+			if (newElapsed < 0 || newElapsed >= item.duration) {
+				this.#removeItem(item);
+				continue;
+			}
+			item.createdAt -= deltaMs;
+			if (item.mounted) {
+				const remaining = item.duration - newElapsed;
+				const newX = this.getItemX(item, now);
+				this.#replaceAnimation(item, newX, remaining);
+			}
+		}
+		if (this.#items.length === 0) {
+			this.#stopPruneTimer();
+		}
+	}
+
+	reattach(): void {
+		this.#purgeForeignPool();
+		const now = this.#now();
+		this.#pruneExpired(now);
+		this.#flushPendingMounts();
+		const effectiveNow = this.#paused ? this.#pauseStartedAt : now;
+		for (let i = this.#items.length - 1; i >= 0; i--) {
+			const item = this.#items[i];
 			if (!item?.mounted || typeof item.el.animate !== 'function') continue;
+			const itemNow = item.paused ? item.pausedAt : effectiveNow;
+			const elapsed = Math.max(0, itemNow - item.createdAt);
+			const remaining = item.duration - elapsed;
+			if (
+				!item.paused &&
+				!this.#paused &&
+				(remaining <= 0 || item.animation?.playState === 'finished')
+			) {
+				this.#removeItem(item);
+				continue;
+			}
 			const targetTimeline = item.el.ownerDocument?.timeline;
 			const isSameTimeline = Boolean(
 				item.animation && targetTimeline && item.animation.timeline === targetTimeline,
 			);
-			const isIdle = item.animation?.playState === 'idle';
+			const isIdle = !item.animation || item.animation.playState === 'idle';
 			if (isSameTimeline && !isIdle) {
 				continue;
 			}
-			const itemNow = item.paused ? item.pausedAt : effectiveNow;
-			const elapsed = Math.max(0, itemNow - item.createdAt);
-			const remaining = item.duration - elapsed;
 			if (remaining <= 0) {
 				this.#removeItem(item);
 				continue;
@@ -431,14 +473,18 @@ export class CssDanmakuEngine implements DanmakuEngine {
 			const currentX = this.getItemX(item, now);
 			this.#replaceAnimation(item, currentX, remaining);
 		}
+		this.#sweepOrphanStageChildren();
+		this.#ensurePruneTimer();
 	}
 
 	clear(): void {
 		this.#cancelMountFlush();
-		this.#pendingMount.length = 0;
+		this.#stopPruneTimer();
+		this.#pendingMount.clear();
 		for (const item of this.#items) {
 			if (item.animation) {
 				item.animation.onfinish = null;
+				item.animation.oncancel = null;
 				item.animation.cancel();
 			}
 			item.el.remove();
@@ -474,11 +520,81 @@ export class CssDanmakuEngine implements DanmakuEngine {
 		item.width = Math.min(dims.width, this.#getMaxWidth());
 	}
 
+	#getStageDocument(): Document {
+		return this.element.ownerDocument ?? this.#stage.ownerDocument ?? document;
+	}
+
+	#purgeForeignPool(): void {
+		if (this.#elPool.length === 0) return;
+		const stageDoc = this.#getStageDocument();
+		let writeIdx = 0;
+		for (let i = 0; i < this.#elPool.length; i++) {
+			const el = this.#elPool[i];
+			if (el && el.ownerDocument === stageDoc) {
+				this.#elPool[writeIdx++] = el;
+			}
+		}
+		this.#elPool.length = writeIdx;
+	}
+
+	#sweepOrphanStageChildren(): void {
+		const children = this.#stage.children;
+		if (!children || children.length === 0) return;
+		const activeEls = new Set<Element>();
+		for (const item of this.#items) {
+			if (item.mounted) activeEls.add(item.el);
+		}
+		for (let i = children.length - 1; i >= 0; i--) {
+			const child = children[i];
+			if (child && !activeEls.has(child) && typeof child.remove === 'function') {
+				child.remove();
+			}
+		}
+	}
+
+	#ensurePruneTimer(): void {
+		if (this.#pruneTimer !== null || this.#paused || this.#items.length === 0) return;
+		this.#pruneTimer = globalThis.setInterval(() => {
+			if (this.#paused || this.#items.length === 0) {
+				this.#stopPruneTimer();
+				return;
+			}
+			this.#pruneExpired(this.#now());
+			if (this.#items.length === 0) {
+				this.#stopPruneTimer();
+			}
+		}, 2000);
+	}
+
+	#stopPruneTimer(): void {
+		if (this.#pruneTimer !== null) {
+			globalThis.clearInterval(this.#pruneTimer);
+			this.#pruneTimer = null;
+		}
+	}
+
+	#handleUnexpectedCancel(item: CssActiveDanmaku, anim: Animation): void {
+		if (item.animation !== anim || !this.#itemsById.has(item.message.id)) return;
+		const now = this.#now();
+		const effectiveNow = this.#paused ? this.#pauseStartedAt : now;
+		const itemNow = item.paused ? item.pausedAt : effectiveNow;
+		const remaining = item.duration - Math.max(0, itemNow - item.createdAt);
+		if (remaining <= 0 || item.el.isConnected === false) {
+			this.#removeItem(item);
+			return;
+		}
+		if (item.el.ownerDocument?.visibilityState !== 'hidden') {
+			const currentX = this.getItemX(item, now);
+			this.#replaceAnimation(item, currentX, remaining);
+		}
+	}
+
 	#replaceAnimation(item: CssActiveDanmaku, currentX: number, remaining: number): void {
 		const startX = Math.round(currentX);
 		const endX = Math.round(item.reversed ? this.#width : -item.width);
 		if (item.animation) {
 			item.animation.onfinish = null;
+			item.animation.oncancel = null;
 			item.animation.cancel();
 		}
 		if (typeof item.el.animate !== 'function') {
@@ -499,12 +615,15 @@ export class CssDanmakuEngine implements DanmakuEngine {
 		anim.onfinish = () => {
 			this.#removeItem(item);
 		};
+		anim.oncancel = () => {
+			this.#handleUnexpectedCancel(item, anim);
+		};
 		if (this.#paused || item.paused) anim.pause();
 		item.animation = anim;
 	}
 
 	#getRafTarget(): Pick<Window, 'requestAnimationFrame' | 'cancelAnimationFrame'> | null {
-		const view = this.#stage.ownerDocument?.defaultView;
+		const view = this.#getStageDocument().defaultView;
 		if (view && typeof view.requestAnimationFrame === 'function') {
 			return view;
 		}
@@ -520,7 +639,10 @@ export class CssDanmakuEngine implements DanmakuEngine {
 	#scheduleMountFlush(
 		target: Pick<Window, 'requestAnimationFrame' | 'cancelAnimationFrame'>,
 	): void {
-		if (this.#mountRafId) return;
+		if (this.#mountRafId) {
+			if (this.#mountRafWindow === target) return;
+			this.#cancelMountFlush();
+		}
 		this.#mountRafWindow = target;
 		this.#mountRafId = target.requestAnimationFrame(() => {
 			this.#mountRafId = 0;
@@ -558,6 +680,9 @@ export class CssDanmakuEngine implements DanmakuEngine {
 			anim.onfinish = () => {
 				this.#removeItem(item);
 			};
+			anim.oncancel = () => {
+				this.#handleUnexpectedCancel(item, anim);
+			};
 			if (this.#paused || item.paused) anim.pause();
 			item.animation = anim;
 		} else {
@@ -574,18 +699,26 @@ export class CssDanmakuEngine implements DanmakuEngine {
 
 	#flushPendingMounts(): void {
 		this.#cancelMountFlush();
-		if (this.#pendingMount.length === 0) return;
-		const batch = this.#pendingMount.splice(0);
+		if (this.#pendingMount.size === 0) return;
+		const batch = [...this.#pendingMount];
+		this.#pendingMount.clear();
 		const now = this.#paused ? this.#pauseStartedAt : this.#now();
 		const ready: CssActiveDanmaku[] = [];
 		for (const item of batch) {
 			if (item.mounted || !this.#itemsById.has(item.message.id)) continue;
-			if (!item.paused) item.createdAt = now;
+			const elapsed = Math.max(0, now - item.createdAt);
+			if (!item.paused && !this.#paused && elapsed >= item.duration) {
+				this.#removeItem(item);
+				continue;
+			}
+			if (!item.paused && elapsed < 250) {
+				item.createdAt = now;
+			}
 			ready.push(item);
 		}
 		if (ready.length === 0) return;
 
-		const doc = this.#stage.ownerDocument ?? document;
+		const doc = this.#getStageDocument();
 		if (ready.length > 1 && typeof doc.createDocumentFragment === 'function') {
 			const frag = doc.createDocumentFragment();
 			for (const item of ready) frag.append(item.el);
@@ -596,7 +729,17 @@ export class CssDanmakuEngine implements DanmakuEngine {
 
 		for (const item of ready) {
 			item.mounted = true;
-			this.#startItemAnimation(item);
+			const elapsed = Math.max(0, now - item.createdAt);
+			if (elapsed > 0 && !item.paused) {
+				const remaining = item.duration - elapsed;
+				if (remaining <= 0) {
+					this.#removeItem(item);
+					continue;
+				}
+				this.#replaceAnimation(item, this.getItemX(item, now), remaining);
+			} else {
+				this.#startItemAnimation(item);
+			}
 		}
 	}
 
@@ -772,7 +915,7 @@ export class CssDanmakuEngine implements DanmakuEngine {
 
 	#releaseElement(el: HTMLDivElement): void {
 		if (this.#elPool.length >= MAX_EL_POOL_SIZE) return;
-		const stageDoc = this.#stage.ownerDocument ?? document;
+		const stageDoc = this.#getStageDocument();
 		if (el.ownerDocument !== stageDoc) return;
 		el.textContent = '';
 		el.style.transform = '';
@@ -791,12 +934,14 @@ export class CssDanmakuEngine implements DanmakuEngine {
 
 	#unlinkItem(item: CssActiveDanmaku): void {
 		this.#itemsById.delete(item.message.id);
+		this.#pendingMount.delete(item);
 		const end = Math.min(this.#lanes.length, item.lineEnd);
 		for (let i = item.lineStart; i < end; i++) {
 			this.#lanes[i]?.delete(item);
 		}
 		if (item.animation) {
 			item.animation.onfinish = null;
+			item.animation.oncancel = null;
 			item.animation.cancel();
 			item.animation = null;
 		}
@@ -809,6 +954,9 @@ export class CssDanmakuEngine implements DanmakuEngine {
 		this.#unlinkItem(item);
 		const idx = this.#items.indexOf(item);
 		if (idx >= 0) this.#items.splice(idx, 1);
+		if (this.#items.length === 0) {
+			this.#stopPruneTimer();
+		}
 	}
 
 	#enforceLimit(): void {

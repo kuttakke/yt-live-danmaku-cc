@@ -145,6 +145,7 @@ export default defineContentScript({
 		let lastLiveBatchAt = 0;
 		let avgLiveCycleMs = 0;
 		let lastSeekAt = 0;
+		let lastPlaybackTime: number | null = null;
 		let lastSwitchToNativeAt = 0;
 		let currentPlayer: HTMLElement | null = null;
 		let currentVideo: HTMLVideoElement | null = null;
@@ -213,7 +214,7 @@ export default defineContentScript({
 			const session = videoSessionId;
 			const filtered = filter.apply(rawMsg);
 			if (!filtered) return;
-			if (filtered.id && recentMsgIds.has(filtered.id)) return;
+			if (filtered.id && (recentMsgIds.has(filtered.id) || engine.has(filtered.id))) return;
 			const cfg = configStore.current;
 			if (!cfg.general.enabled) return;
 			if (filtered.id) recentMsgIds.set(filtered.id, true);
@@ -222,7 +223,12 @@ export default defineContentScript({
 			}
 			if (cfg.translation.enabled && cfg.translation.timing === 'eager') {
 				const translated = await translateIfNeeded(filtered);
-				if (session !== videoSessionId || !configStore.current.general.enabled) return;
+				if (
+					session !== videoSessionId ||
+					!configStore.current.general.enabled ||
+					!isPlayerVisible()
+				)
+					return;
 				engine.add(translated);
 				return;
 			}
@@ -239,6 +245,9 @@ export default defineContentScript({
 			const pipWin = pip.window;
 			if (pipWin) {
 				return pipWin.document.visibilityState !== 'hidden';
+			}
+			if (document.pictureInPictureElement) {
+				return false;
 			}
 			return document.visibilityState !== 'hidden';
 		};
@@ -781,10 +790,25 @@ export default defineContentScript({
 			void pip.toggle(
 				currentPlayer,
 				syncCanvasSize,
-				(pipWin) => {
-					pipWin.document.addEventListener('contextmenu', handleContextMenu, { capture: true });
-					pipWin.document.addEventListener('keydown', handleKeyDown);
-					pipWin.addEventListener('pointerdown', handleOutsidePointerDown, true);
+				(pipWin, signal) => {
+					pipWin.document.addEventListener('contextmenu', handleContextMenu, {
+						capture: true,
+						signal,
+					});
+					pipWin.document.addEventListener('keydown', handleKeyDown, { signal });
+					pipWin.addEventListener('pointerdown', handleOutsidePointerDown, {
+						capture: true,
+						signal,
+					});
+					pipWin.document.addEventListener(
+						'visibilitychange',
+						() => {
+							if (pipWin.document.visibilityState === 'hidden') {
+								clearLivePaceTimers();
+							}
+						},
+						{ signal },
+					);
 				},
 				t('player.pipFitBtn', undefined, locale),
 			);
@@ -1082,16 +1106,47 @@ export default defineContentScript({
 
 				video.addEventListener('pause', () => engine.setPaused(true));
 				video.addEventListener('play', () => engine.setPaused(false));
-				video.addEventListener('playing', () => engine.setPaused(false));
+				video.addEventListener('playing', () => {
+					engine.setPaused(false);
+					if (!video.seeking) lastPlaybackTime = video.currentTime;
+				});
+				video.addEventListener('loadeddata', () => {
+					if (!video.seeking) lastPlaybackTime = video.currentTime;
+				});
+				video.addEventListener('timeupdate', () => {
+					if (!video.seeking) lastPlaybackTime = video.currentTime;
+				});
+				video.addEventListener('enterpictureinpicture', () => {
+					clearLivePaceTimers();
+					engine.clear();
+				});
+				video.addEventListener('leavepictureinpicture', () => {
+					syncCanvasSize();
+				});
 				video.addEventListener('seeked', () => {
 					lastSeekAt = Date.now();
 					closeContextMenuFn?.();
-					recentMsgIds.clear();
+					const nextTime = video.currentTime;
+					const prevTime = lastPlaybackTime;
+					lastPlaybackTime = nextTime;
 					replayBuffer.updateOffset(
-						Math.max(0, (video.currentTime - configStore.current.general.timeShiftSec) * 1000),
+						Math.max(0, (nextTime - configStore.current.general.timeShiftSec) * 1000),
 					);
-					engine.clear();
+					if (prevTime === null) {
+						recentMsgIds.clear();
+						engine.clear();
+						return;
+					}
+					const deltaMs = (nextTime - prevTime) * 1000;
+					if (Math.abs(deltaMs) < 50) return;
+					if (deltaMs < 0) {
+						// Rewinding: clear recentMsgIds so rewound messages can replay at their
+						// timestamps; items still surviving on screen are deduplicated via engine.has().
+						recentMsgIds.clear();
+					}
+					engine.seekBy(deltaMs);
 				});
+				lastPlaybackTime = video.readyState >= 1 ? video.currentTime : null;
 
 				injectPlayerButtons(player);
 				mountUiOverlay(player);
@@ -1144,11 +1199,14 @@ export default defineContentScript({
 		document.addEventListener('visibilitychange', () => {
 			if (document.visibilityState === 'visible') {
 				syncCanvasSize();
+			} else if (!isPlayerVisible()) {
+				clearLivePaceTimers();
 			}
 		});
 
 		// YouTube SPA navigation lifecycle
 		window.addEventListener('yt-navigate-start', () => {
+			lastPlaybackTime = null;
 			closeContextMenuFn?.();
 			stopFetching();
 			engine.clear();

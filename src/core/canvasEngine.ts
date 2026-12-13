@@ -226,8 +226,10 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 		if (!this.#config.general.enabled) return false;
 		if (!msg.id || this.#itemsById.has(msg.id)) return false;
 		if (this.#width <= 0 || this.#height <= 0) return false;
+		if (this.canvas.ownerDocument?.visibilityState === 'hidden') return false;
 
 		const t0 = this.#now();
+		this.#pruneExpired(t0);
 		const { appearance, motion } = this.#config;
 		const fontSize = this.#getFontSize();
 		const lineHeight = fontSize * appearance.lineHeight;
@@ -365,7 +367,37 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 		}
 	}
 
+	seekBy(deltaMs: number): void {
+		if (!Number.isFinite(deltaMs) || Math.abs(deltaMs) < 50) return;
+		const now = this.#now();
+		const effectiveNow = this.#paused ? this.#pauseStartedAt : now;
+		let writeIdx = 0;
+		for (let i = 0; i < this.#items.length; i++) {
+			const item = this.#items[i];
+			if (!item) continue;
+			const itemNow = item.paused ? item.pausedAt : effectiveNow;
+			const newElapsed = Math.max(0, itemNow - item.createdAt) + deltaMs;
+			if (newElapsed < 0 || newElapsed >= item.duration) {
+				this.#unlinkItem(item);
+				continue;
+			}
+			item.createdAt -= deltaMs;
+			this.#items[writeIdx++] = item;
+		}
+		this.#items.length = writeIdx;
+
+		if (writeIdx === 0) {
+			this.#stopLoop();
+			this.#ctx?.clearRect(0, 0, this.#width, this.#height);
+		} else if (this.#paused) {
+			this.renderFrame(this.#pauseStartedAt);
+		} else {
+			this.renderFrame(now);
+		}
+	}
+
 	reattach(): void {
+		this.#pruneExpired(this.#now());
 		const target = this.#getRafTarget();
 		if (this.#rafId && this.#rafWindow !== target) {
 			this.#stopLoop();
@@ -374,6 +406,9 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 			this.#ensureLoop();
 		} else if (this.#paused && this.#items.length > 0) {
 			this.renderFrame(this.#pauseStartedAt);
+		} else if (this.#items.length === 0) {
+			this.#stopLoop();
+			this.#ctx?.clearRect(0, 0, this.#width, this.#height);
 		}
 	}
 
@@ -649,6 +684,21 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 
 		ctx.restore();
 		item.bitmap = surface;
+	}
+
+	#pruneExpired(now: number): void {
+		if (this.#paused || this.#items.length === 0) return;
+		let writeIdx = 0;
+		for (let i = 0; i < this.#items.length; i++) {
+			const item = this.#items[i];
+			if (!item) continue;
+			if (!item.paused && now - item.createdAt >= item.duration) {
+				this.#unlinkItem(item);
+				continue;
+			}
+			this.#items[writeIdx++] = item;
+		}
+		this.#items.length = writeIdx;
 	}
 
 	#unlinkItem(item: ActiveDanmaku): void {

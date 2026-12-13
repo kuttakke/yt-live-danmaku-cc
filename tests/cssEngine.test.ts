@@ -9,6 +9,7 @@ interface MockAnimation {
 	playState: AnimationPlayState;
 	timeline: unknown;
 	onfinish: (() => void) | null;
+	oncancel?: (() => void) | null;
 	keyframes: Keyframe[];
 	options: KeyframeAnimationOptions;
 	pause(): void;
@@ -26,6 +27,8 @@ interface MockElement {
 	removed: boolean;
 	ownerDocument?: {
 		timeline?: unknown;
+		visibilityState?: DocumentVisibilityState;
+		defaultView?: unknown;
 		createElement: (tag: string) => MockElement;
 		createTextNode: (text: string) => string;
 	};
@@ -378,5 +381,166 @@ describe('CssDanmakuEngine', () => {
 		const offEl = container.children[0] as MockElement;
 		expect(offEl.style.fontSize).toBe('28px');
 		expect(offEl.lastAnimation?.options.duration).toBe(11000);
+	});
+
+	it('skips hidden documents, prunes expired/finished items on reattach, and drops foreign PiP pool elements', () => {
+		let now = 1000;
+		const mainTimeline = { id: 'main' };
+		const pipTimeline = { id: 'pip' };
+		const rafQueue: FrameRequestCallback[] = [];
+		const mockView = {
+			requestAnimationFrame(cb: FrameRequestCallback) {
+				rafQueue.push(cb);
+				return rafQueue.length;
+			},
+			cancelAnimationFrame() {},
+		};
+		const container = createMockElement('div');
+		const mainDoc: NonNullable<MockElement['ownerDocument']> = {
+			timeline: mainTimeline,
+			visibilityState: 'hidden',
+			defaultView: mockView,
+			createElement: (tag: string) => {
+				const child = createMockElement(tag);
+				child.ownerDocument = mainDoc;
+				return child;
+			},
+			createTextNode: (text: string) => text,
+		};
+		const pipDoc: NonNullable<MockElement['ownerDocument']> = {
+			timeline: pipTimeline,
+			visibilityState: 'visible',
+			defaultView: mockView,
+			createElement: (tag: string) => {
+				const child = createMockElement(tag);
+				child.ownerDocument = pipDoc;
+				return child;
+			},
+			createTextNode: (text: string) => text,
+		};
+		container.ownerDocument = mainDoc;
+
+		const engine = new CssDanmakuEngine(structuredClone(DEFAULT_CONFIG), {
+			container: container as unknown as HTMLDivElement,
+			now: () => now,
+		});
+		engine.resize(1000, 500);
+
+		// Hidden document must not enqueue items or schedule rAF
+		expect(engine.add(makeTextMsg('h1', 'hidden'))).toBe(false);
+		expect(engine.count).toBe(0);
+		expect(rafQueue).toHaveLength(0);
+
+		// Visible PiP document accepts two items; finish one so its pipDoc element sits in the pool
+		container.ownerDocument = pipDoc;
+		expect(engine.add(makeTextMsg('pip1', 'in pip'))).toBe(true);
+		expect(engine.add(makeTextMsg('pip2', 'expiring'))).toBe(true);
+		rafQueue.shift()?.(16);
+		const pipEl = container.children[0] as MockElement;
+		const pipEl2 = container.children[1] as MockElement;
+		pipEl.lastAnimation?.onfinish?.();
+		expect(engine.count).toBe(1);
+
+		// Return to visible mainDoc with a stale finished animation on same timeline
+		mainDoc.visibilityState = 'visible';
+		container.ownerDocument = mainDoc;
+		pipEl2.ownerDocument = mainDoc;
+		if (pipEl2.lastAnimation) {
+			pipEl2.lastAnimation.timeline = mainTimeline;
+			pipEl2.lastAnimation.playState = 'finished';
+		}
+		now = 25000;
+		engine.reattach();
+		expect(engine.count).toBe(0);
+		expect(pipEl2.removed).toBe(true);
+
+		// Next item in mainDoc must not reuse the foreign pipDoc element that was sitting in the pool
+		expect(engine.add(makeTextMsg('main1', 'back in main'))).toBe(true);
+		rafQueue.shift()?.(48);
+		const mainEl = container.children[2] as MockElement;
+		expect(mainEl.ownerDocument).toBe(mainDoc);
+		expect(mainEl).not.toBe(pipEl);
+		engine.clear();
+	});
+
+	it('does not mount expired pending items when rAF wakes up late', () => {
+		let now = 1000;
+		const rafQueue: FrameRequestCallback[] = [];
+		const mockView = {
+			requestAnimationFrame(cb: FrameRequestCallback) {
+				rafQueue.push(cb);
+				return rafQueue.length;
+			},
+			cancelAnimationFrame() {},
+		};
+		const container = createMockElement('div');
+		const doc: NonNullable<MockElement['ownerDocument']> = {
+			visibilityState: 'visible',
+			defaultView: mockView,
+			createElement: (tag: string) => {
+				const child = createMockElement(tag);
+				child.ownerDocument = doc;
+				return child;
+			},
+			createTextNode: (text: string) => text,
+		};
+		container.ownerDocument = doc;
+
+		const engine = new CssDanmakuEngine(structuredClone(DEFAULT_CONFIG), {
+			container: container as unknown as HTMLDivElement,
+			now: () => now,
+		});
+		engine.resize(1000, 500);
+		expect(engine.add(makeTextMsg('stale1', 'old message'))).toBe(true);
+		expect(container.children).toHaveLength(0);
+
+		// rAF wakes up 30 seconds later — item is already expired and must be dropped, not mounted
+		now = 31000;
+		rafQueue.shift()?.(30000);
+		expect(engine.count).toBe(0);
+		expect(container.children).toHaveLength(0);
+	});
+
+	it('advances or rewinds active items on seekBy and removes out-of-range items', () => {
+		let now = 1000;
+		const container = createMockElement('div');
+		const cfg = structuredClone(DEFAULT_CONFIG);
+		cfg.motion.durationSec = 10;
+		cfg.motion.adaptiveScale = false;
+
+		const engine = new CssDanmakuEngine(cfg, {
+			container: container as unknown as HTMLDivElement,
+			now: () => now,
+		});
+		engine.resize(1000, 500);
+
+		// Add item A at t=1000, item B at t=7000
+		engine.add(makeTextMsg('a', 'older item'));
+		const elA = container.children[0] as MockElement;
+		now = 7000;
+		engine.add(makeTextMsg('b', 'newer item'));
+		const elB = container.children[1] as MockElement;
+
+		// At t=9000: A has elapsed 8s (2s left), B has elapsed 2s (8s left)
+		now = 9000;
+		// Forward seek +3s: A expires (11s >= 10s), B advances to 5s elapsed (5s left)
+		engine.seekBy(3000);
+		expect(engine.has('a')).toBe(false);
+		expect(elA.removed).toBe(true);
+		expect(engine.has('b')).toBe(true);
+		expect(elB.lastAnimation?.options.duration).toBe(5000);
+
+		// Add item C at t=9000 (elapsed 0s), then advance to t=10000 (B elapsed 6s, C elapsed 1s)
+		engine.add(makeTextMsg('c', 'just arrived'));
+		now = 10000;
+		// Backward seek -3s: C wasn't born yet (-2s < 0) -> removed; B rewinds to 3s elapsed (7s left)
+		engine.seekBy(-3000);
+		expect(engine.has('c')).toBe(false);
+		expect(engine.has('b')).toBe(true);
+		expect(elB.lastAnimation?.options.duration).toBe(7000);
+
+		// Large forward seek clears remaining items
+		engine.seekBy(20000);
+		expect(engine.count).toBe(0);
 	});
 });
