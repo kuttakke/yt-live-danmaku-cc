@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-13
+
 ### Changed
 - Improved progress bar seeking experience across both CSS and Canvas engines: short forward/backward seeks now reposition surviving on-screen danmaku to their exact elapsed positions while pruning out-of-range items and deduplicating overlapping messages, and large seeks clear the screen naturally.
 
