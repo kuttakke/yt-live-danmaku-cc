@@ -33,6 +33,10 @@ const UPDATE_CACHE_KEY = 'yt_canvas_danmaku_update_cache_v1';
 const UPDATE_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 const GITHUB_LATEST_RELEASE_API =
 	'https://api.github.com/repos/kuttakke/yt-live-danmaku-cc/releases/latest';
+const GITHUB_LATEST_RELEASE_API_ENDPOINTS = [
+	GITHUB_LATEST_RELEASE_API,
+	`https://gh-proxy.com/${GITHUB_LATEST_RELEASE_API}`,
+] as const;
 const GITHUB_RELEASES_PAGE = 'https://github.com/kuttakke/yt-live-danmaku-cc/releases';
 
 const translationCache = new LRUCache<string, TranslateResponse>(1000);
@@ -189,13 +193,13 @@ async function translateOpenAI(
 	return { translated, sourceLang: 'auto' };
 }
 
-async function fetchLatestReleaseFromApi(): Promise<{
+async function fetchLatestReleaseFromApi(endpoint: string): Promise<{
 	latestVersion: string;
 	releaseUrl: string;
 	publishedAt?: string;
 }> {
 	const res = await fetchWithTimeout(
-		GITHUB_LATEST_RELEASE_API,
+		endpoint,
 		{
 			headers: {
 				Accept: 'application/vnd.github+json',
@@ -217,7 +221,7 @@ async function fetchLatestReleaseFromApi(): Promise<{
 		throw new Error('Invalid release tag');
 	}
 	const releaseUrl =
-		typeof data.html_url === 'string' && data.html_url.startsWith('https://github.com/')
+		typeof data.html_url === 'string' && data.html_url.startsWith(`${GITHUB_RELEASES_PAGE}/`)
 			? data.html_url
 			: GITHUB_RELEASES_PAGE;
 	return {
@@ -227,20 +231,20 @@ async function fetchLatestReleaseFromApi(): Promise<{
 	};
 }
 
-async function fetchLatestReleaseFromRedirect(): Promise<{
+async function fetchLatestRelease(): Promise<{
 	latestVersion: string;
 	releaseUrl: string;
+	publishedAt?: string;
 }> {
-	const res = await fetchWithTimeout(`${GITHUB_RELEASES_PAGE}/latest`, {}, 8_000);
-	const match = res.url.match(/\/releases\/tag\/v?([^/?#]+)/i);
-	const latestVersion = match?.[1]?.trim();
-	if (!latestVersion) {
-		throw new Error(`HTTP ${res.status}`);
+	let firstError: unknown;
+	for (const endpoint of GITHUB_LATEST_RELEASE_API_ENDPOINTS) {
+		try {
+			return await fetchLatestReleaseFromApi(endpoint);
+		} catch (err) {
+			if (firstError === undefined) firstError = err;
+		}
 	}
-	return {
-		latestVersion,
-		releaseUrl: res.url.startsWith('https://github.com/') ? res.url : GITHUB_RELEASES_PAGE,
-	};
+	throw firstError instanceof Error ? firstError : new Error('Network error');
 }
 
 async function checkForUpdates(force = false): Promise<UpdateCheckResult> {
@@ -268,16 +272,7 @@ async function checkForUpdates(force = false): Promise<UpdateCheckResult> {
 	const task = (async (): Promise<UpdateCheckResult> => {
 		const checkedAt = Date.now();
 		try {
-			let release: { latestVersion: string; releaseUrl: string; publishedAt?: string };
-			try {
-				release = await fetchLatestReleaseFromApi();
-			} catch (apiErr) {
-				try {
-					release = await fetchLatestReleaseFromRedirect();
-				} catch {
-					throw apiErr;
-				}
-			}
+			const release = await fetchLatestRelease();
 			const result: UpdateCheckResult = {
 				status: isNewerVersion(release.latestVersion, currentVersion)
 					? 'update_available'

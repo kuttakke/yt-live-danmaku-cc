@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Fixed a CORS error in the background update checker when falling back from the GitHub Releases API: replaced the non-CORS `github.com/.../releases/latest` redirect fallback with a CORS-enabled `gh-proxy.com` GitHub API mirror and tightened release URL validation to the repository's Releases path.
+
 ## [0.1.5] - 2026-12-13
 
 ### Changed
