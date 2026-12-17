@@ -151,6 +151,8 @@ export default defineContentScript({
 		let lastPlaybackTime: number | null = null;
 		let seekStartTime: number | null = null;
 		let isSeeking = false;
+		let awaitingNativeBackfill = false;
+		let seekTargetVideoMs: number | null = null;
 		let lastSwitchToNativeAt = 0;
 		let currentPlayer: HTMLElement | null = null;
 		let currentVideo: HTMLVideoElement | null = null;
@@ -331,10 +333,13 @@ export default defineContentScript({
 			const windowMs = getBackfillWindowMs();
 			const entries = replayBuffer.getWindowActions(curOffsetMs - windowMs, curOffsetMs);
 			if (entries.length === 0) return;
-			const timed = entries.map(({ offsetMs, action }) => ({
-				action,
-				initialElapsedMs: Math.max(0, (curOffsetMs - offsetMs) / rate),
-			}));
+			const timed = entries.map(({ offsetMs, action }) => {
+				const rawElapsedMs = Math.max(0, (curOffsetMs - offsetMs) / rate);
+				return {
+					action,
+					initialElapsedMs: rawElapsedMs < 400 ? 0 : rawElapsedMs,
+				};
+			});
 			handleTimedActions(timed, true);
 		};
 
@@ -504,6 +509,8 @@ export default defineContentScript({
 			stopAutoWatch();
 			stopDirectStream();
 			replayClock.reset();
+			awaitingNativeBackfill = false;
+			seekTargetVideoMs = null;
 			recentMsgIds.clear();
 		};
 
@@ -511,6 +518,9 @@ export default defineContentScript({
 			stopDirectStream();
 			activeSource = 'native';
 			lastSwitchToNativeAt = Date.now();
+			awaitingNativeBackfill = kind === 'replay';
+			seekTargetVideoMs =
+				kind === 'replay' && currentVideo ? currentVideo.currentTime * 1000 : null;
 			const signal = fetchAbort.signal;
 			if (!showDependentHint) {
 				updateStatus({
@@ -1197,6 +1207,8 @@ export default defineContentScript({
 					if (!activeStreamInfo?.isReplay) return;
 
 					lastSeekAt = Date.now();
+					awaitingNativeBackfill = true;
+					seekTargetVideoMs = nextTime * 1000;
 					closeContextMenuFn?.();
 					const curOffsetMs = Math.max(
 						0,
@@ -1264,9 +1276,15 @@ export default defineContentScript({
 						replayClock.observeBatch(actions);
 						const curVideoMs = (currentVideo?.currentTime ?? 0) * 1000;
 						const rate = currentVideo?.playbackRate || 1;
-						const inSeekWindow =
-							Date.now() - lastSeekAt < 3000 || Date.now() - lastSwitchToNativeAt < 2500;
-						const elapsedThreshold = inSeekWindow ? 250 : 600;
+						const withinGrace =
+							Date.now() - lastSeekAt < 3500 || Date.now() - lastSwitchToNativeAt < 3500;
+						const canBackfill = awaitingNativeBackfill && withinGrace;
+
+						if (!canBackfill) {
+							awaitingNativeBackfill = false;
+							handleActions(actions);
+							return;
+						}
 
 						const immediate: Array<{ action: YtLiveChatAction; initialElapsedMs?: number }> = [];
 						const timedAdditions: Array<{
@@ -1274,6 +1292,8 @@ export default defineContentScript({
 							offsetMs: number | null;
 							initialElapsedMs: number;
 						}> = [];
+						let consumedBackfill = false;
+						let allPastSeekTarget = seekTargetVideoMs !== null;
 
 						for (const action of actions) {
 							const isItemAction = Boolean(
@@ -1285,24 +1305,45 @@ export default defineContentScript({
 							}
 							const msgOffsetMs = replayClock.resolveOffsetMs(action);
 							if (msgOffsetMs !== null) {
+								if (seekTargetVideoMs !== null && msgOffsetMs <= seekTargetVideoMs + 500) {
+									allPastSeekTarget = false;
+								}
 								const rawElapsedMs = (curVideoMs - msgOffsetMs) / rate;
 								if (rawElapsedMs < -1500) continue;
-								const initialElapsedMs = rawElapsedMs < elapsedThreshold ? 0 : rawElapsedMs;
-								timedAdditions.push({ action, offsetMs: msgOffsetMs, initialElapsedMs });
-							} else if (!inSeekWindow || actions.length === 1) {
+								const isHistorical =
+									rawElapsedMs >= 500 &&
+									(actions.length > 1 ||
+										seekTargetVideoMs === null ||
+										msgOffsetMs <= seekTargetVideoMs + 300);
+								if (isHistorical) {
+									consumedBackfill = true;
+									timedAdditions.push({
+										action,
+										offsetMs: msgOffsetMs,
+										initialElapsedMs: rawElapsedMs,
+									});
+								} else {
+									timedAdditions.push({ action, offsetMs: msgOffsetMs, initialElapsedMs: 0 });
+								}
+							} else if (actions.length === 1) {
+								allPastSeekTarget = false;
 								timedAdditions.push({ action, offsetMs: null, initialElapsedMs: 0 });
 							}
 						}
 
-						if (inSeekWindow && timedAdditions.length > 1) {
+						if (consumedBackfill || (timedAdditions.length > 0 && allPastSeekTarget)) {
+							awaitingNativeBackfill = false;
+						}
+
+						if (consumedBackfill && timedAdditions.length > 1) {
 							timedAdditions.sort(
 								(a, b) =>
 									(a.offsetMs ?? Number.MAX_SAFE_INTEGER) - (b.offsetMs ?? Number.MAX_SAFE_INTEGER),
 							);
 						}
 
-						if (immediate.length > 0) handleTimedActions(immediate, inSeekWindow);
-						if (timedAdditions.length > 0) handleTimedActions(timedAdditions, inSeekWindow);
+						if (immediate.length > 0) handleTimedActions(immediate, consumedBackfill);
+						if (timedAdditions.length > 0) handleTimedActions(timedAdditions, consumedBackfill);
 					} else {
 						// Live chat: only skip initial historical burst right after switching to native chat.
 						if (Date.now() - lastSwitchToNativeAt < 2500 && actions.length > 8) return;
