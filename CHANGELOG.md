@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Upgraded replay VOD seeking across both native chat and direct fetch modes: in-window messages are now positioned directly at their timestamp-accurate coordinates on screen (with calibrated sub-second precision in native replay and instant buffer hydration on short seeks) instead of bursting at the right edge or leaving the screen blank.
+- Live streams now keep scrolling continuously with the real-time chat window when scrubbing DVR progress bars, without clearing or shifting active danmaku.
+
+### Fixed
+- Fixed a Chromium `seeking` / `timeupdate` event ordering race where `timeupdate` updated the tracked playback time right before `seeked`, causing `engine.seekBy()` to compute a zero delta and leave stale danmaku on screen after seeking.
+
 ## [0.1.6] - 2026-12-14
 
 ### Fixed
