@@ -1,7 +1,7 @@
 import type { LanguageSetting } from '../i18n';
 
 export type LayoutMode = 'dense' | 'random';
-export type OverlapStrategy = 'none' | 'fade' | 'stagger' | 'fade-stagger';
+export type OverlapStrategy = 'drop' | 'fade' | 'fade-stagger' | 'stagger' | 'none';
 export type EmojiMode = 'all' | 'label' | 'shortcut' | 'none';
 export type MutedWordMode = 'off' | 'hide' | 'word' | 'char';
 export type FetchMode = 'auto' | 'independent' | 'dependent';
@@ -142,7 +142,7 @@ export const DEFAULT_CONFIG: DanmakuConfig = {
 		areaPercent: 100,
 		maxLines: 0,
 		layoutMode: 'dense',
-		overlap: 'fade-stagger',
+		overlap: 'fade',
 		fromBottom: false,
 		reverseX: false,
 		limit: 300,

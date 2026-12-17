@@ -976,8 +976,9 @@ export function SettingsPanel({
 											onUpdate('motion', { overlap: e.currentTarget.value as OverlapStrategy })
 										}
 									>
-										<option value="fade-stagger">{tr('motion.overlapFadeStagger')}</option>
 										<option value="fade">{tr('motion.overlapFade')}</option>
+										<option value="drop">{tr('motion.overlapDrop')}</option>
+										<option value="fade-stagger">{tr('motion.overlapFadeStagger')}</option>
 										<option value="stagger">{tr('motion.overlapStagger')}</option>
 										<option value="none">{tr('motion.overlapNone')}</option>
 									</select>

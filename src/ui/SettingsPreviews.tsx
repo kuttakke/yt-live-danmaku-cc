@@ -257,8 +257,9 @@ export function MotionLayoutPreview({ config }: { config: DanmakuConfig }) {
 		: `ytcd-preview-slide-rtl ${visualDurSec.toFixed(2)}s linear infinite`;
 
 	const overlapLabelMap = {
-		'fade-stagger': t('motion.overlapFadeStagger', undefined, locale),
 		fade: t('motion.overlapFade', undefined, locale),
+		drop: t('motion.overlapDrop', undefined, locale),
+		'fade-stagger': t('motion.overlapFadeStagger', undefined, locale),
 		stagger: t('motion.overlapStagger', undefined, locale),
 		none: t('motion.overlapNone', undefined, locale),
 	};
@@ -330,17 +331,42 @@ export function MotionLayoutPreview({ config }: { config: DanmakuConfig }) {
 					))}
 
 					{/* Overlap strategy sample bar */}
-					<rect
-						x={overlapX}
-						y={laneY(overlapLane, overlapDy)}
-						width="64"
-						height={barH}
-						rx="3"
-						fill="#fb7185"
-						opacity={overlapOpacity}
-						stroke="rgba(255,255,255,0.45)"
-						stroke-width="0.8"
-					/>
+					{motion.overlap === 'drop' ? (
+						<g opacity="0.72">
+							<rect
+								x={overlapX}
+								y={laneY(overlapLane, 0)}
+								width="64"
+								height={barH}
+								rx="3"
+								fill="rgba(251, 113, 133, 0.14)"
+								stroke="#fb7185"
+								stroke-width="1"
+								stroke-dasharray="3 2"
+							/>
+							<line
+								x1={overlapX + 4}
+								y1={laneY(overlapLane, 0) + barH / 2}
+								x2={overlapX + 60}
+								y2={laneY(overlapLane, 0) + barH / 2}
+								stroke="#fb7185"
+								stroke-width="1"
+								opacity="0.85"
+							/>
+						</g>
+					) : (
+						<rect
+							x={overlapX}
+							y={laneY(overlapLane, overlapDy)}
+							width="64"
+							height={barH}
+							rx="3"
+							fill="#fb7185"
+							opacity={overlapOpacity}
+							stroke="rgba(255,255,255,0.45)"
+							stroke-width="0.8"
+						/>
+					)}
 
 					{/* Direction arrow */}
 					<text

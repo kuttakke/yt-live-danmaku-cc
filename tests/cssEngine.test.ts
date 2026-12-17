@@ -585,4 +585,39 @@ describe('CssDanmakuEngine', () => {
 		expect(parseY(el2)).toBeGreaterThan(0);
 		expect(parseY(el3)).toBe(0);
 	});
+
+	it('drops excess normal danmaku under overlap="drop" while exempting priority messages', () => {
+		const now = 1000;
+		const container = createMockElement('div');
+		const cfg = structuredClone(DEFAULT_CONFIG);
+		cfg.motion.durationSec = 10;
+		cfg.motion.adaptiveScale = false;
+		cfg.motion.maxLines = 2;
+		cfg.motion.overlap = 'drop';
+
+		const engine = new CssDanmakuEngine(cfg, {
+			container: container as unknown as HTMLDivElement,
+			now: () => now,
+		});
+		engine.resize(1000, 500);
+
+		// Fill both available lanes
+		expect(engine.add(makeTextMsg('n1', 'first'))).toBe(true);
+		expect(engine.add(makeTextMsg('n2', 'second'))).toBe(true);
+		// Third normal message is dropped cleanly without creating a DOM element
+		expect(engine.add(makeTextMsg('n3', 'dropped'))).toBe(false);
+		expect(engine.count).toBe(2);
+		expect(container.children).toHaveLength(2);
+
+		// Priority messages (owner & SuperChat) are exempt and fall back to fade
+		expect(engine.add({ ...makeTextMsg('owner1', 'host'), role: 'owner' })).toBe(true);
+		expect(
+			engine.add({
+				...makeTextMsg('sc1', 'superchat'),
+				kind: 'paid_message',
+				badgeText: '¥100',
+			}),
+		).toBe(true);
+		expect(engine.count).toBe(4);
+	});
 });

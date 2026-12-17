@@ -283,6 +283,11 @@ export function isCollidable<T extends LaneItem>(
 	return posDiff < speedDiff * overlapHorizon;
 }
 
+export function isPriorityMessage(msg: DanmakuMessage): boolean {
+	if (msg.kind !== 'text') return true;
+	return msg.role === 'owner' || msg.role === 'moderator' || msg.role === 'you';
+}
+
 export function pickLane<T extends LaneItem>(params: {
 	lanes: Set<T>[];
 	config: DanmakuConfig;
@@ -297,7 +302,8 @@ export function pickLane<T extends LaneItem>(params: {
 	speed: number;
 	now: number;
 	initialElapsedMs?: number;
-}): LanePlacement {
+	allowDrop?: boolean;
+}): LanePlacement | null {
 	const {
 		lanes,
 		config,
@@ -312,6 +318,7 @@ export function pickLane<T extends LaneItem>(params: {
 		speed,
 		now,
 		initialElapsedMs = 0,
+		allowDrop = true,
 	} = params;
 	const { layoutMode, overlap, fromBottom, reverseX } = config.motion;
 
@@ -374,6 +381,9 @@ export function pickLane<T extends LaneItem>(params: {
 				};
 			}
 		}
+		if (overlap === 'drop' && allowDrop) {
+			return null;
+		}
 		return {
 			y: fallback.y,
 			lineStart: fallback.lineStart,
@@ -398,6 +408,10 @@ export function pickLane<T extends LaneItem>(params: {
 		}
 	}
 
+	if (overlap === 'drop' && allowDrop) {
+		return null;
+	}
+
 	const maxLine = Math.max(1, line);
 	let bestLine = 0;
 	for (let i = 1; i < maxLine; i++) {
@@ -405,8 +419,10 @@ export function pickLane<T extends LaneItem>(params: {
 			bestLine = i;
 		}
 	}
-	const dy = overlap === 'stagger' || overlap === 'fade-stagger' ? 0.5 : 0;
-	const fadeFactor = overlap === 'fade' || overlap === 'fade-stagger' ? 0.8 : 1;
+	// Priority messages exempted from 'drop' fall back gracefully to 'fade'.
+	const effectiveOverlap = overlap === 'drop' ? 'fade' : overlap;
+	const dy = effectiveOverlap === 'stagger' || effectiveOverlap === 'fade-stagger' ? 0.5 : 0;
+	const fadeFactor = effectiveOverlap === 'fade' || effectiveOverlap === 'fade-stagger' ? 0.8 : 1;
 	chosen = makeCand(bestLine, dy);
 	if (isOverflow(chosen)) {
 		chosen = makeCand(bestLine, 0);

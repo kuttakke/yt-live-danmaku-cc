@@ -399,4 +399,30 @@ describe('CanvasDanmakuEngine', () => {
 		expect(hitMid2?.message.id).toBe('mid2');
 		expect(hitRight1?.message.id).toBe('right1');
 	});
+
+	it('drops excess normal danmaku under overlap="drop" while exempting priority messages', () => {
+		const now = 1000;
+		const canvas = makeMockCanvas();
+		const cfg = structuredClone(DEFAULT_CONFIG);
+		cfg.motion.durationSec = 10;
+		cfg.motion.adaptiveScale = false;
+		cfg.motion.maxLines = 2;
+		cfg.motion.overlap = 'drop';
+
+		const engine = new CanvasDanmakuEngine(cfg, {
+			canvas,
+			surfaceFactory: () => makeMockCanvas(),
+			now: () => now,
+		});
+		engine.resize(1000, 500, 1);
+
+		expect(engine.add(makeTextMsg('n1', 'first'))).toBe(true);
+		expect(engine.add(makeTextMsg('n2', 'second'))).toBe(true);
+		expect(engine.add(makeTextMsg('n3', 'dropped'))).toBe(false);
+		expect(engine.count).toBe(2);
+
+		expect(engine.add({ ...makeTextMsg('mod1', 'moderator'), role: 'moderator' })).toBe(true);
+		expect(engine.add({ ...makeTextMsg('you1', 'self'), role: 'you' })).toBe(true);
+		expect(engine.count).toBe(4);
+	});
 });

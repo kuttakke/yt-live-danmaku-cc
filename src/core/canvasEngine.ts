@@ -6,6 +6,7 @@ import {
 	getItemX as computeItemX,
 	computeLaneCount,
 	hexToRgba,
+	isPriorityMessage,
 	measureMessage,
 	pickLane,
 	resolveEffectiveFontSize,
@@ -269,7 +270,9 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 			speed,
 			now: t0,
 			initialElapsedMs,
+			allowDrop: !isPriorityMessage(msg),
 		});
+		if (!placement) return false;
 
 		const effectiveNow = this.#paused ? this.#pauseStartedAt : t0;
 		const item: ActiveDanmaku = {

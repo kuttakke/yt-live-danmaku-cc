@@ -6,6 +6,7 @@ import {
 	getItemX as computeItemX,
 	computeLaneCount,
 	hexToRgba,
+	isPriorityMessage,
 	measureMessage,
 	pickLane,
 	resolveEffectiveFontSize,
@@ -290,7 +291,9 @@ export class CssDanmakuEngine implements DanmakuEngine {
 			speed,
 			now: t0,
 			initialElapsedMs,
+			allowDrop: !isPriorityMessage(msg),
 		});
+		if (!placement) return false;
 
 		const el = this.#acquireElement(doc);
 		el.className = 'dm-item';
