@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-17
+
 ### Added
 - Added an **Anti-overlap (Drop Excess)** overflow strategy (`motion.overlap = 'drop'`) that drops excess normal text danmaku when all lanes are full, while automatically exempting priority messages (channel owner, moderators, your own messages, and SuperChat / Membership / Gift / Poll cards) with a graceful fade fallback.
 
