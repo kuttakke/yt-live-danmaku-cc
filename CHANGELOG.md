@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Added an **Anti-overlap (Drop Excess)** overflow strategy (`motion.overlap = 'drop'`) that drops excess normal text danmaku when all lanes are full, while automatically exempting priority messages (channel owner, moderators, your own messages, and SuperChat / Membership / Gift / Poll cards) with a graceful fade fallback.
+
 ### Changed
+- Changed the default overflow strategy (`motion.overlap`) from `fade-stagger` to `fade` (Fade Only) for cleaner lane alignment and better video visibility during busy chat bursts.
 - Upgraded replay VOD seeking across both native chat and direct fetch modes: in-window messages are now positioned directly at their timestamp-accurate coordinates on screen (with calibrated sub-second precision in native replay and instant buffer hydration on short seeks) instead of bursting at the right edge or leaving the screen blank.
 - Live streams now keep scrolling continuously with the real-time chat window when scrubbing DVR progress bars, without clearing or shifting active danmaku.
 
