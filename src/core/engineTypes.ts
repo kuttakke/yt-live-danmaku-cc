@@ -13,6 +13,14 @@ export interface EngineStats {
 	lastAddMs: number;
 }
 
+export interface AddDanmakuOptions {
+	/**
+	 * Pre-elapsed travel time in ms (for placing replay backfill messages
+	 * directly at their historical x-coordinate on screen after seeking).
+	 */
+	initialElapsedMs?: number;
+}
+
 export interface DanmakuEngine {
 	readonly element: HTMLElement;
 	readonly count: number;
@@ -23,7 +31,7 @@ export interface DanmakuEngine {
 	has(id: string): boolean;
 	tryMergeDuplicate(msg: DanmakuMessage): boolean;
 	updateMessage(id: string, nextMessage: DanmakuMessage): boolean;
-	add(msg: DanmakuMessage): boolean;
+	add(msg: DanmakuMessage, options?: AddDanmakuOptions): boolean;
 	deleteById(id: string): boolean;
 	deleteByAuthor(authorId: string): number;
 	hitTest(localX: number, localY: number): DanmakuItemHandle | null;

@@ -11,7 +11,12 @@ import {
 	resolveEffectiveFontSize,
 	resolveItemDurationMs,
 } from './engineCommon';
-import type { DanmakuEngine, DanmakuItemHandle, EngineStats } from './engineTypes';
+import type {
+	AddDanmakuOptions,
+	DanmakuEngine,
+	DanmakuItemHandle,
+	EngineStats,
+} from './engineTypes';
 import { LRUCache } from './lruCache';
 
 export type { EngineStats } from './engineTypes';
@@ -222,11 +227,15 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 		return true;
 	}
 
-	add(msg: DanmakuMessage): boolean {
+	add(msg: DanmakuMessage, options?: AddDanmakuOptions): boolean {
 		if (!this.#config.general.enabled) return false;
 		if (!msg.id || this.#itemsById.has(msg.id)) return false;
 		if (this.#width <= 0 || this.#height <= 0) return false;
 		if (this.canvas.ownerDocument?.visibilityState === 'hidden') return false;
+
+		const rawInitialElapsed = options?.initialElapsedMs ?? 0;
+		if (!Number.isFinite(rawInitialElapsed)) return false;
+		const initialElapsedMs = Math.max(0, rawInitialElapsed);
 
 		const t0 = this.#now();
 		this.#pruneExpired(t0);
@@ -242,6 +251,7 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 		const itemHeight = dims.height;
 
 		const duration = resolveItemDurationMs(this.#config, this.#width, itemWidth);
+		if (initialElapsedMs >= duration) return false;
 		const speed = (this.#width + itemWidth) / duration;
 		const usableHeight = (this.#height * Math.max(25, Math.min(100, motion.areaPercent))) / 100;
 
@@ -258,8 +268,10 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 			duration,
 			speed,
 			now: t0,
+			initialElapsedMs,
 		});
 
+		const effectiveNow = this.#paused ? this.#pauseStartedAt : t0;
 		const item: ActiveDanmaku = {
 			message: msg,
 			bitmap: null,
@@ -272,7 +284,7 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 			lineEnd: placement.lineEnd,
 			duration,
 			speed,
-			createdAt: t0,
+			createdAt: effectiveNow - initialElapsedMs,
 			reversed: motion.reverseX,
 			opacity: placement.opacity,
 			zIndex: placement.zIndex,
@@ -288,7 +300,11 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 			this.#lanes[i]?.add(item);
 		}
 		this.#enforceLimit();
-		this.#ensureLoop();
+		if (this.#paused) {
+			this.renderFrame(this.#pauseStartedAt);
+		} else {
+			this.#ensureLoop();
+		}
 
 		this.#lastAddMs = this.#now() - t0;
 		this.#onAddSample?.(this.#lastAddMs);

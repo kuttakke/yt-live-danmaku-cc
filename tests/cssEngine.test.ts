@@ -543,4 +543,46 @@ describe('CssDanmakuEngine', () => {
 		engine.seekBy(20000);
 		expect(engine.count).toBe(0);
 	});
+
+	it('places backfilled items at initialElapsedMs, rejects expired ones, and avoids lane overlap', () => {
+		const now = 5000;
+		const container = createMockElement('div');
+		const cfg = structuredClone(DEFAULT_CONFIG);
+		cfg.motion.durationSec = 10;
+		cfg.motion.adaptiveScale = false;
+		cfg.motion.layoutMode = 'dense';
+
+		const engine = new CssDanmakuEngine(cfg, {
+			container: container as unknown as HTMLDivElement,
+			now: () => now,
+		});
+		engine.resize(1000, 500);
+
+		// Expired backfill item (>= duration) is discarded immediately
+		expect(engine.add(makeTextMsg('expired', 'too old'), { initialElapsedMs: 10000 })).toBe(false);
+		expect(engine.count).toBe(0);
+
+		// Two items with identical initialElapsedMs collide horizontally -> placed on different lanes
+		expect(engine.add(makeTextMsg('mid1', 'hello world'), { initialElapsedMs: 5000 })).toBe(true);
+		expect(engine.add(makeTextMsg('mid2', 'hello again'), { initialElapsedMs: 5000 })).toBe(true);
+		// An item much farther right (elapsed 500ms) can safely reuse lane 0 behind mid1
+		expect(engine.add(makeTextMsg('right1', 'fresh'), { initialElapsedMs: 500 })).toBe(true);
+
+		const el1 = container.children[0] as MockElement;
+		const el2 = container.children[1] as MockElement;
+		const el3 = container.children[2] as MockElement;
+
+		expect(el1.lastAnimation?.options.duration).toBe(5000);
+		expect(el2.lastAnimation?.options.duration).toBe(5000);
+		expect(el3.lastAnimation?.options.duration).toBe(9500);
+
+		const parseY = (el: MockElement) => {
+			const tf = String(el.lastAnimation?.keyframes[0]?.transform ?? '');
+			const m = /translate3d\([^,]+,\s*(-?\d+)px/.exec(tf);
+			return m ? Number(m[1]) : -1;
+		};
+		expect(parseY(el1)).toBe(0);
+		expect(parseY(el2)).toBeGreaterThan(0);
+		expect(parseY(el3)).toBe(0);
+	});
 });

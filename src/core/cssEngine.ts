@@ -11,7 +11,12 @@ import {
 	resolveEffectiveFontSize,
 	resolveItemDurationMs,
 } from './engineCommon';
-import type { DanmakuEngine, DanmakuItemHandle, EngineStats } from './engineTypes';
+import type {
+	AddDanmakuOptions,
+	DanmakuEngine,
+	DanmakuItemHandle,
+	EngineStats,
+} from './engineTypes';
 
 export interface CssActiveDanmaku extends DanmakuItemHandle {
 	message: DanmakuMessage;
@@ -25,6 +30,7 @@ export interface CssActiveDanmaku extends DanmakuItemHandle {
 	duration: number;
 	speed: number;
 	createdAt: number;
+	hasInitialElapsed: boolean;
 	reversed: boolean;
 	opacity: number;
 	zIndex: number;
@@ -243,12 +249,16 @@ export class CssDanmakuEngine implements DanmakuEngine {
 		return true;
 	}
 
-	add(msg: DanmakuMessage): boolean {
+	add(msg: DanmakuMessage, options?: AddDanmakuOptions): boolean {
 		if (!this.#config.general.enabled) return false;
 		if (!msg.id || this.#itemsById.has(msg.id)) return false;
 		if (this.#width <= 0 || this.#height <= 0) return false;
 		const doc = this.#getStageDocument();
 		if (doc.visibilityState === 'hidden') return false;
+
+		const rawInitialElapsed = options?.initialElapsedMs ?? 0;
+		if (!Number.isFinite(rawInitialElapsed)) return false;
+		const initialElapsedMs = Math.max(0, rawInitialElapsed);
 
 		const t0 = this.#now();
 		this.#pruneExpired(t0);
@@ -262,6 +272,7 @@ export class CssDanmakuEngine implements DanmakuEngine {
 		const itemHeight = dims.height;
 
 		const duration = resolveItemDurationMs(this.#config, this.#width, itemWidth);
+		if (initialElapsedMs >= duration) return false;
 		const speed = (this.#width + itemWidth) / duration;
 		const usableHeight = (this.#height * Math.max(25, Math.min(100, motion.areaPercent))) / 100;
 
@@ -278,6 +289,7 @@ export class CssDanmakuEngine implements DanmakuEngine {
 			duration,
 			speed,
 			now: t0,
+			initialElapsedMs,
 		});
 
 		const el = this.#acquireElement(doc);
@@ -287,6 +299,7 @@ export class CssDanmakuEngine implements DanmakuEngine {
 		el.style.opacity = effectiveOpacity < 1 ? String(effectiveOpacity) : '';
 		el.style.zIndex = placement.zIndex !== 0 ? String(placement.zIndex) : '';
 
+		const effectiveNow = this.#paused ? this.#pauseStartedAt : t0;
 		const item: CssActiveDanmaku = {
 			message: msg,
 			el,
@@ -298,7 +311,8 @@ export class CssDanmakuEngine implements DanmakuEngine {
 			lineEnd: placement.lineEnd,
 			duration,
 			speed,
-			createdAt: t0,
+			createdAt: effectiveNow - initialElapsedMs,
+			hasInitialElapsed: initialElapsedMs > 0,
 			reversed: motion.reverseX,
 			opacity: placement.opacity,
 			zIndex: placement.zIndex,
@@ -692,9 +706,20 @@ export class CssDanmakuEngine implements DanmakuEngine {
 
 	#mountItem(item: CssActiveDanmaku): void {
 		if (item.mounted || !this.#itemsById.has(item.message.id)) return;
+		const now = this.#now();
+		const effectiveNow = this.#paused ? this.#pauseStartedAt : now;
+		const elapsed = Math.max(0, effectiveNow - item.createdAt);
+		if (elapsed >= item.duration) {
+			this.#removeItem(item);
+			return;
+		}
 		this.#stage.append(item.el);
 		item.mounted = true;
-		this.#startItemAnimation(item);
+		if (item.hasInitialElapsed || elapsed > 0) {
+			this.#replaceAnimation(item, this.getItemX(item, now), item.duration - elapsed);
+		} else {
+			this.#startItemAnimation(item);
+		}
 	}
 
 	#flushPendingMounts(): void {
@@ -707,11 +732,11 @@ export class CssDanmakuEngine implements DanmakuEngine {
 		for (const item of batch) {
 			if (item.mounted || !this.#itemsById.has(item.message.id)) continue;
 			const elapsed = Math.max(0, now - item.createdAt);
-			if (!item.paused && !this.#paused && elapsed >= item.duration) {
+			if (!item.paused && (!this.#paused || item.hasInitialElapsed) && elapsed >= item.duration) {
 				this.#removeItem(item);
 				continue;
 			}
-			if (!item.paused && elapsed < 250) {
+			if (!item.paused && !item.hasInitialElapsed && elapsed < 250) {
 				item.createdAt = now;
 			}
 			ready.push(item);

@@ -32,6 +32,7 @@ export interface LaneCandidate {
 	duration: number;
 	lineStart: number;
 	lineEnd: number;
+	initialElapsedMs?: number;
 }
 
 export interface LanePlacement {
@@ -155,6 +156,12 @@ export function resolveItemDurationMs(
 	return baseMs * timeScale;
 }
 
+export function resolveMaxItemDurationMs(config: DanmakuConfig, stageWidth: number): number {
+	const w = stageWidth > 0 ? stageWidth : REF_STAGE_WIDTH;
+	const maxItemWidth = (w * Math.max(10, Math.min(100, config.appearance.maxWidthPercent))) / 100;
+	return resolveItemDurationMs(config, w, maxItemWidth);
+}
+
 export function measureMessage(
 	mctx: MeasureTextContext | null,
 	config: DanmakuConfig,
@@ -230,7 +237,10 @@ export function getItemX(
 }
 
 export function isCollidable<T extends LaneItem>(
-	candidate: Pick<LaneCandidate, 'y' | 'height' | 'width' | 'speed' | 'duration'>,
+	candidate: Pick<
+		LaneCandidate,
+		'y' | 'height' | 'width' | 'speed' | 'duration' | 'initialElapsedMs'
+	>,
 	preceding: T,
 	stageWidth: number,
 	enginePaused: boolean,
@@ -246,15 +256,31 @@ export function isCollidable<T extends LaneItem>(
 
 	const pLeft = getItemX(preceding, stageWidth, enginePaused, pauseStartedAt, now);
 	const pRight = pLeft + preceding.width;
-	const cLeft = reversed ? -candidate.width : stageWidth;
+	const cElapsed = Math.max(0, candidate.initialElapsedMs ?? 0);
+	const cTravel = candidate.speed * cElapsed;
+	const cLeft = reversed ? -candidate.width + cTravel : stageWidth - cTravel;
 	const cRight = cLeft + candidate.width;
 
-	const posDiff = reversed ? pLeft - cRight : cLeft - pRight;
-	if (posDiff <= 0) return true;
-	const speedDiff = candidate.speed - preceding.speed;
+	// Already overlapping horizontally at the current instant.
+	if (cLeft < pRight && pLeft < cRight) return true;
+
+	const pEffectiveNow = preceding.paused ? preceding.pausedAt : enginePaused ? pauseStartedAt : now;
+	const pRem = Math.max(0, preceding.duration - Math.max(0, pEffectiveNow - preceding.createdAt));
+	const cRem = Math.max(0, candidate.duration - cElapsed);
+	const overlapHorizon = Math.min(pRem, cRem);
+	if (overlapHorizon <= 0) return false;
+
+	const cAhead = reversed ? cLeft >= pRight : pLeft >= cRight;
+	const posDiff = cAhead
+		? reversed
+			? cLeft - pRight
+			: pLeft - cRight
+		: reversed
+			? pLeft - cRight
+			: cLeft - pRight;
+	const speedDiff = cAhead ? preceding.speed - candidate.speed : candidate.speed - preceding.speed;
 	if (speedDiff <= 0) return false;
-	const remaining = Math.max(0, preceding.duration - Math.max(0, now - preceding.createdAt));
-	return posDiff < speedDiff * Math.min(remaining, candidate.duration);
+	return posDiff < speedDiff * overlapHorizon;
 }
 
 export function pickLane<T extends LaneItem>(params: {
@@ -270,6 +296,7 @@ export function pickLane<T extends LaneItem>(params: {
 	duration: number;
 	speed: number;
 	now: number;
+	initialElapsedMs?: number;
 }): LanePlacement {
 	const {
 		lanes,
@@ -284,6 +311,7 @@ export function pickLane<T extends LaneItem>(params: {
 		duration,
 		speed,
 		now,
+		initialElapsedMs = 0,
 	} = params;
 	const { layoutMode, overlap, fromBottom, reverseX } = config.motion;
 
@@ -296,7 +324,7 @@ export function pickLane<T extends LaneItem>(params: {
 			lineStart + 1,
 			Math.ceil(line + offset + (height - RECT_TOLERANCE) / lineHeight),
 		);
-		return { y, height, width, speed, duration, lineStart, lineEnd };
+		return { y, height, width, speed, duration, lineStart, lineEnd, initialElapsedMs };
 	};
 
 	const isOverflow = (cand: { y: number; height: number }) =>

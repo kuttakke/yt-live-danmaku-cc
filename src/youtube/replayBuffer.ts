@@ -15,6 +15,11 @@ const MAX_STEP_MS = 5000;
 const EVICT_BEHIND_MS = 60_000;
 const MAX_BUFFERED_TIMESTAMPS = 6000;
 
+export interface TimedReplayAction {
+	offsetMs: number;
+	action: YtLiveChatAction;
+}
+
 export class ReplayActionBuffer {
 	#map = new Map<number, YtLiveChatAction[]>();
 	#sortedTimes: number[] = [];
@@ -71,6 +76,27 @@ export class ReplayActionBuffer {
 		}
 		this.#lastOffset = currentOffsetMs;
 		this.#evictBefore(currentOffsetMs - EVICT_BEHIND_MS);
+		return result;
+	}
+
+	/**
+	 * Returns all buffered actions whose `videoOffsetTimeMsec` falls inside `[fromMs, toMs]`
+	 * in ascending timestamp order without mutating the playback cursor.
+	 * Used to populate in-flight danmaku directly at their historical screen positions after seeking.
+	 */
+	getWindowActions(fromMs: number, toMs: number): TimedReplayAction[] {
+		if (toMs < fromMs || this.#sortedTimes.length === 0) return [];
+		const result: TimedReplayAction[] = [];
+		const startIdx = lowerBound(this.#sortedTimes, fromMs);
+		for (let i = startIdx; i < this.#sortedTimes.length; i++) {
+			const time = this.#sortedTimes[i];
+			if (time === undefined || time > toMs) break;
+			const actions = this.#map.get(time);
+			if (!actions) continue;
+			for (const action of actions) {
+				result.push({ offsetMs: time, action });
+			}
+		}
 		return result;
 	}
 

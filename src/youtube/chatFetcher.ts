@@ -14,6 +14,11 @@ export interface LiveChatBatch {
 	isInitialBurst?: boolean;
 }
 
+export interface ReplayChatBatch {
+	actions: YtReplayChatItemAction[];
+	isSeekResponse?: boolean;
+}
+
 export type ChatStreamKind = 'live' | 'replay';
 
 export type ChatConnectionPhase =
@@ -224,7 +229,8 @@ export async function* fetchReplayChatStream(
 	getTimeShiftSec: () => number,
 	signal: AbortSignal,
 	onStatus?: ChatStatusCallback,
-): AsyncGenerator<YtReplayChatItemAction[]> {
+	getBackfillWindowMs: () => number = () => 25_000,
+): AsyncGenerator<ReplayChatBatch> {
 	let continuation: string | undefined = initialContinuation;
 	let lastSeekCont: string | undefined;
 	let seekOffsetMs: number | null = null;
@@ -315,16 +321,21 @@ export async function* fetchReplayChatStream(
 				}
 				didInitialSeek = true;
 
-				// Drop historical backfill messages returned by YouTube's seek API (<= seek timestamp)
-				// so seeking never causes a danmaku explosion.
+				// Retain recent backfill messages within the visible travel window before the seek point
+				// so the engine can position in-flight danmaku directly at their historical coordinates,
+				// while dropping anything older that would already be off-screen.
+				const backfillWindowMs = Math.max(0, getBackfillWindowMs());
 				const yieldActions =
 					requestedSeekOffset !== null
 						? actions.filter(
 								(a) =>
-									Number(a.replayChatItemAction?.videoOffsetTimeMsec ?? -1) > requestedSeekOffset,
+									Number(a.replayChatItemAction?.videoOffsetTimeMsec ?? -Infinity) >=
+									requestedSeekOffset - backfillWindowMs,
 							)
 						: actions;
-				if (yieldActions.length > 0) yield yieldActions;
+				if (yieldActions.length > 0) {
+					yield { actions: yieldActions, isSeekResponse: requestedSeekOffset !== null };
+				}
 
 				if (seekOffsetMs !== null && lastSeekCont) {
 					continuation = lastSeekCont;

@@ -5,6 +5,7 @@ import { defineContentScript } from 'wxt/utils/define-content-script';
 import { CanvasDanmakuEngine } from '../core/canvasEngine';
 import { configStore } from '../core/configStore';
 import { CssDanmakuEngine } from '../core/cssEngine';
+import { resolveMaxItemDurationMs } from '../core/engineCommon';
 import type { DanmakuEngine } from '../core/engineTypes';
 import { MessageFilter } from '../core/filter';
 import { LRUCache } from '../core/lruCache';
@@ -25,6 +26,7 @@ import {
 import { fetchInnerTube } from '../youtube/innertube';
 import { PipController } from '../youtube/pip';
 import { ReplayActionBuffer } from '../youtube/replayBuffer';
+import { ReplayClockCalibrator } from '../youtube/replayTimestamp';
 
 function getCurrentVideoId(): string | null {
 	const url = new URL(location.href);
@@ -127,6 +129,7 @@ export default defineContentScript({
 		let engineMode: RenderEngineMode = initialConfig.general.renderEngine;
 		let engine: DanmakuEngine = createEngine(initialConfig);
 		const replayBuffer = new ReplayActionBuffer();
+		const replayClock = new ReplayClockCalibrator();
 		const pip = new PipController();
 
 		let fetchAbort = new AbortController();
@@ -146,6 +149,8 @@ export default defineContentScript({
 		let avgLiveCycleMs = 0;
 		let lastSeekAt = 0;
 		let lastPlaybackTime: number | null = null;
+		let seekStartTime: number | null = null;
+		let isSeeking = false;
 		let lastSwitchToNativeAt = 0;
 		let currentPlayer: HTMLElement | null = null;
 		let currentVideo: HTMLVideoElement | null = null;
@@ -210,18 +215,25 @@ export default defineContentScript({
 			};
 		};
 
-		const dispatchMessage = async (rawMsg: DanmakuMessage) => {
+		const dispatchMessage = async (rawMsg: DanmakuMessage, initialElapsedMs = 0) => {
 			const session = videoSessionId;
 			const filtered = filter.apply(rawMsg);
 			if (!filtered) return;
 			if (filtered.id && (recentMsgIds.has(filtered.id) || engine.has(filtered.id))) return;
 			const cfg = configStore.current;
 			if (!cfg.general.enabled) return;
-			if (filtered.id) recentMsgIds.set(filtered.id, true);
-			if (cfg.filter.simultaneous === 'merge' && engine.tryMergeDuplicate(filtered)) {
+
+			const isBackfill = initialElapsedMs > 0;
+			if (
+				!isBackfill &&
+				cfg.filter.simultaneous === 'merge' &&
+				engine.tryMergeDuplicate(filtered)
+			) {
+				if (filtered.id) recentMsgIds.set(filtered.id, true);
 				return;
 			}
-			if (cfg.translation.enabled && cfg.translation.timing === 'eager') {
+			if (!isBackfill && cfg.translation.enabled && cfg.translation.timing === 'eager') {
+				if (filtered.id) recentMsgIds.set(filtered.id, true);
 				const translated = await translateIfNeeded(filtered);
 				if (
 					session !== videoSessionId ||
@@ -232,8 +244,11 @@ export default defineContentScript({
 				engine.add(translated);
 				return;
 			}
-			engine.add(filtered);
-			if (cfg.translation.enabled && cfg.translation.timing === 'lazy') {
+
+			const added = engine.add(filtered, isBackfill ? { initialElapsedMs } : undefined);
+			if (!added) return;
+			if (filtered.id) recentMsgIds.set(filtered.id, true);
+			if (cfg.translation.enabled && (cfg.translation.timing === 'lazy' || isBackfill)) {
 				void translateIfNeeded(filtered).then((translated) => {
 					if (session !== videoSessionId) return;
 					if (translated !== filtered) engine.updateMessage(filtered.id, translated);
@@ -252,14 +267,24 @@ export default defineContentScript({
 			return document.visibilityState !== 'hidden';
 		};
 
-		const handleActions = (actions: YtLiveChatAction[]) => {
+		const getBackfillWindowMs = (): number => {
+			const width = currentPlayer?.getBoundingClientRect().width || 1280;
+			const rate = currentVideo?.playbackRate || 1;
+			return Math.ceil(resolveMaxItemDurationMs(configStore.current, width) * rate) + 1000;
+		};
+
+		const handleTimedActions = (
+			entries: Array<{ action: YtLiveChatAction; initialElapsedMs?: number }>,
+			isBackfill = false,
+		) => {
 			const cfg = configStore.current;
 			if (!cfg.general.enabled || !isPlayerVisible()) return;
 
 			let addedInBatch = 0;
-			for (const action of actions) {
+			for (const { action, initialElapsedMs = 0 } of entries) {
 				if (action.addChatItemAction?.item) {
 					if (
+						!isBackfill &&
 						cfg.filter.simultaneous === 'first' &&
 						addedInBatch > 0 &&
 						action.addChatItemAction.item.liveChatTextMessageRenderer
@@ -269,7 +294,7 @@ export default defineContentScript({
 					const parsed = parseChatItem(action.addChatItemAction.item, cfg.visibility);
 					if (parsed) {
 						addedInBatch++;
-						void dispatchMessage(parsed);
+						void dispatchMessage(parsed, initialElapsedMs);
 					}
 				} else if (action.markChatItemAsDeletedAction?.targetItemId) {
 					engine.deleteById(action.markChatItemAsDeletedAction.targetItemId);
@@ -284,9 +309,33 @@ export default defineContentScript({
 						action.replaceChatItemAction.replacementItem,
 						cfg.visibility,
 					);
-					if (parsed) void dispatchMessage(parsed);
+					if (parsed) void dispatchMessage(parsed, initialElapsedMs);
 				}
 			}
+		};
+
+		const handleActions = (actions: YtLiveChatAction[]) => {
+			handleTimedActions(
+				actions.map((action) => ({ action })),
+				false,
+			);
+		};
+
+		const hydrateDirectReplayWindow = () => {
+			if (!currentVideo || !activeStreamInfo?.isReplay || activeSource !== 'direct') return;
+			const rate = currentVideo.playbackRate || 1;
+			const curOffsetMs = Math.max(
+				0,
+				(currentVideo.currentTime - configStore.current.general.timeShiftSec) * 1000,
+			);
+			const windowMs = getBackfillWindowMs();
+			const entries = replayBuffer.getWindowActions(curOffsetMs - windowMs, curOffsetMs);
+			if (entries.length === 0) return;
+			const timed = entries.map(({ offsetMs, action }) => ({
+				action,
+				initialElapsedMs: Math.max(0, (curOffsetMs - offsetMs) / rate),
+			}));
+			handleTimedActions(timed, true);
 		};
 
 		const clearLivePaceTimers = () => {
@@ -454,6 +503,7 @@ export default defineContentScript({
 			activeStreamInfo = null;
 			stopAutoWatch();
 			stopDirectStream();
+			replayClock.reset();
 			recentMsgIds.clear();
 		};
 
@@ -534,8 +584,15 @@ export default defineContentScript({
 						() => configStore.current.general.timeShiftSec,
 						signal,
 						updateStatus,
+						getBackfillWindowMs,
 					)) {
-						replayBuffer.pushActions(batch);
+						replayBuffer.pushActions(batch.actions);
+						if (batch.isSeekResponse) {
+							hydrateDirectReplayWindow();
+							replayBuffer.updateOffset(
+								Math.max(0, (video.currentTime - configStore.current.general.timeShiftSec) * 1000),
+							);
+						}
 					}
 				})();
 			} else {
@@ -1108,13 +1165,19 @@ export default defineContentScript({
 				video.addEventListener('play', () => engine.setPaused(false));
 				video.addEventListener('playing', () => {
 					engine.setPaused(false);
-					if (!video.seeking) lastPlaybackTime = video.currentTime;
+					if (!isSeeking && !video.seeking) lastPlaybackTime = video.currentTime;
 				});
 				video.addEventListener('loadeddata', () => {
-					if (!video.seeking) lastPlaybackTime = video.currentTime;
+					if (!isSeeking && !video.seeking) lastPlaybackTime = video.currentTime;
 				});
 				video.addEventListener('timeupdate', () => {
-					if (!video.seeking) lastPlaybackTime = video.currentTime;
+					if (!isSeeking && !video.seeking) lastPlaybackTime = video.currentTime;
+				});
+				video.addEventListener('seeking', () => {
+					if (!isSeeking) {
+						seekStartTime = lastPlaybackTime;
+						isSeeking = true;
+					}
 				});
 				video.addEventListener('enterpictureinpicture', () => {
 					clearLivePaceTimers();
@@ -1124,27 +1187,38 @@ export default defineContentScript({
 					syncCanvasSize();
 				});
 				video.addEventListener('seeked', () => {
+					const nextTime = video.currentTime;
+					const prevTime = seekStartTime ?? lastPlaybackTime;
+					isSeeking = false;
+					seekStartTime = null;
+					lastPlaybackTime = nextTime;
+					// Live streams follow real-time chat regardless of DVR scrubbing;
+					// only replay VODs tie chat items to the video timeline.
+					if (!activeStreamInfo?.isReplay) return;
+
 					lastSeekAt = Date.now();
 					closeContextMenuFn?.();
-					const nextTime = video.currentTime;
-					const prevTime = lastPlaybackTime;
-					lastPlaybackTime = nextTime;
-					replayBuffer.updateOffset(
-						Math.max(0, (nextTime - configStore.current.general.timeShiftSec) * 1000),
+					const curOffsetMs = Math.max(
+						0,
+						(nextTime - configStore.current.general.timeShiftSec) * 1000,
 					);
+					replayBuffer.updateOffset(curOffsetMs);
 					if (prevTime === null) {
 						recentMsgIds.clear();
 						engine.clear();
+						hydrateDirectReplayWindow();
 						return;
 					}
-					const deltaMs = (nextTime - prevTime) * 1000;
-					if (Math.abs(deltaMs) < 50) return;
-					if (deltaMs < 0) {
-						// Rewinding: clear recentMsgIds so rewound messages can replay at their
+					const deltaVideoMs = (nextTime - prevTime) * 1000;
+					if (Math.abs(deltaVideoMs) < 50) return;
+					if (deltaVideoMs < 0) {
+						// Rewinding: clear recentMsgIds so rewound messages can reappear at their
 						// timestamps; items still surviving on screen are deduplicated via engine.has().
 						recentMsgIds.clear();
 					}
-					engine.seekBy(deltaMs);
+					const rate = video.playbackRate || 1;
+					engine.seekBy(deltaVideoMs / rate);
+					hydrateDirectReplayWindow();
 				});
 				lastPlaybackTime = video.readyState >= 1 ? video.currentTime : null;
 
@@ -1185,11 +1259,55 @@ export default defineContentScript({
 							updatedAt: Date.now(),
 						});
 					}
-					// Skip historical backfill burst emitted right after seeking or re-opening native chat.
-					const recentTransition =
-						Date.now() - lastSeekAt < 2000 || Date.now() - lastSwitchToNativeAt < 2500;
-					if (recentTransition && actions.length > 8) return;
-					handleActions(actions);
+					if (activeStreamInfo?.isReplay) {
+						if (isSeeking || currentVideo?.seeking) return;
+						replayClock.observeBatch(actions);
+						const curVideoMs = (currentVideo?.currentTime ?? 0) * 1000;
+						const rate = currentVideo?.playbackRate || 1;
+						const inSeekWindow =
+							Date.now() - lastSeekAt < 3000 || Date.now() - lastSwitchToNativeAt < 2500;
+						const elapsedThreshold = inSeekWindow ? 250 : 600;
+
+						const immediate: Array<{ action: YtLiveChatAction; initialElapsedMs?: number }> = [];
+						const timedAdditions: Array<{
+							action: YtLiveChatAction;
+							offsetMs: number | null;
+							initialElapsedMs: number;
+						}> = [];
+
+						for (const action of actions) {
+							const isItemAction = Boolean(
+								action.addChatItemAction?.item || action.replaceChatItemAction?.replacementItem,
+							);
+							if (!isItemAction) {
+								immediate.push({ action });
+								continue;
+							}
+							const msgOffsetMs = replayClock.resolveOffsetMs(action);
+							if (msgOffsetMs !== null) {
+								const rawElapsedMs = (curVideoMs - msgOffsetMs) / rate;
+								if (rawElapsedMs < -1500) continue;
+								const initialElapsedMs = rawElapsedMs < elapsedThreshold ? 0 : rawElapsedMs;
+								timedAdditions.push({ action, offsetMs: msgOffsetMs, initialElapsedMs });
+							} else if (!inSeekWindow || actions.length === 1) {
+								timedAdditions.push({ action, offsetMs: null, initialElapsedMs: 0 });
+							}
+						}
+
+						if (inSeekWindow && timedAdditions.length > 1) {
+							timedAdditions.sort(
+								(a, b) =>
+									(a.offsetMs ?? Number.MAX_SAFE_INTEGER) - (b.offsetMs ?? Number.MAX_SAFE_INTEGER),
+							);
+						}
+
+						if (immediate.length > 0) handleTimedActions(immediate, inSeekWindow);
+						if (timedAdditions.length > 0) handleTimedActions(timedAdditions, inSeekWindow);
+					} else {
+						// Live chat: only skip initial historical burst right after switching to native chat.
+						if (Date.now() - lastSwitchToNativeAt < 2500 && actions.length > 8) return;
+						handleActions(actions);
+					}
 				}
 			});
 		}
@@ -1207,6 +1325,8 @@ export default defineContentScript({
 		// YouTube SPA navigation lifecycle
 		window.addEventListener('yt-navigate-start', () => {
 			lastPlaybackTime = null;
+			seekStartTime = null;
+			isSeeking = false;
 			closeContextMenuFn?.();
 			stopFetching();
 			engine.clear();

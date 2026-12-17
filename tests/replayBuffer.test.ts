@@ -78,4 +78,46 @@ describe('ReplayActionBuffer', () => {
 		buf.getPendingActions(119000);
 		expect(buf.size).toBe(1);
 	});
+
+	it('returns sorted actions within a historical window without advancing cursor', () => {
+		const buf = new ReplayActionBuffer();
+		buf.pushActions([
+			{
+				replayChatItemAction: {
+					videoOffsetTimeMsec: '12000',
+					actions: [{ markChatItemAsDeletedAction: { targetItemId: 't12' } }],
+				},
+			},
+			{
+				replayChatItemAction: {
+					videoOffsetTimeMsec: '8000',
+					actions: [{ markChatItemAsDeletedAction: { targetItemId: 't8' } }],
+				},
+			},
+			{
+				replayChatItemAction: {
+					videoOffsetTimeMsec: '18000',
+					actions: [{ markChatItemAsDeletedAction: { targetItemId: 't18' } }],
+				},
+			},
+			{
+				replayChatItemAction: {
+					videoOffsetTimeMsec: '21000',
+					actions: [{ markChatItemAsDeletedAction: { targetItemId: 't21' } }],
+				},
+			},
+		]);
+
+		const window = buf.getWindowActions(10000, 20000);
+		expect(window.map((w) => w.offsetMs)).toEqual([12000, 18000]);
+		expect(window.map((w) => w.action.markChatItemAsDeletedAction?.targetItemId)).toEqual([
+			't12',
+			't18',
+		]);
+
+		// Cursor was not moved, so normal playback from 20000 -> 22000 still yields t21
+		buf.updateOffset(20000);
+		const pending = buf.getPendingActions(22000);
+		expect(pending.map((a) => a.markChatItemAsDeletedAction?.targetItemId)).toEqual(['t21']);
+	});
 });

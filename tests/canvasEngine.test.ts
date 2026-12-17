@@ -369,4 +369,34 @@ describe('CanvasDanmakuEngine', () => {
 		engine.seekBy(-20000);
 		expect(engine.count).toBe(0);
 	});
+
+	it('places backfilled items at initialElapsedMs, rejects expired ones, and avoids lane overlap', () => {
+		const now = 5000;
+		const canvas = makeMockCanvas();
+		const cfg = structuredClone(DEFAULT_CONFIG);
+		cfg.motion.durationSec = 10;
+		cfg.motion.adaptiveScale = false;
+		cfg.motion.layoutMode = 'dense';
+
+		const engine = new CanvasDanmakuEngine(cfg, {
+			canvas,
+			surfaceFactory: () => makeMockCanvas(),
+			now: () => now,
+		});
+		engine.resize(1000, 500, 1);
+
+		expect(engine.add(makeTextMsg('expired', 'too old'), { initialElapsedMs: 10000 })).toBe(false);
+		expect(engine.count).toBe(0);
+
+		expect(engine.add(makeTextMsg('mid1', 'hello world'), { initialElapsedMs: 5000 })).toBe(true);
+		expect(engine.add(makeTextMsg('mid2', 'hello again'), { initialElapsedMs: 5000 })).toBe(true);
+		expect(engine.add(makeTextMsg('right1', 'fresh'), { initialElapsedMs: 500 })).toBe(true);
+
+		const hitMid1 = engine.hitTest(460, 10);
+		const hitMid2 = engine.hitTest(460, 45);
+		const hitRight1 = engine.hitTest(950, 10);
+		expect(hitMid1?.message.id).toBe('mid1');
+		expect(hitMid2?.message.id).toBe('mid2');
+		expect(hitRight1?.message.id).toBe('right1');
+	});
 });

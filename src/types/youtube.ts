@@ -35,6 +35,7 @@ export interface YtAuthorBadge {
 export interface YtBaseRenderer {
 	id: string;
 	timestampUsec?: string;
+	timestampText?: YtMessageText;
 	authorExternalChannelId?: string;
 	authorName?: YtMessageText;
 	authorPhoto?: { thumbnails?: YtThumbnail[] };
