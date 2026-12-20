@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
 import { defineBackground } from 'wxt/utils/define-background';
+import { OpenAIBatchTranslator, type TranslateResponse } from '../core/llmBatchTranslator';
 import { LRUCache } from '../core/lruCache';
 import { isNewerVersion, type UpdateCheckResult } from '../core/version';
 import type { TranslationConfig } from '../types/config';
@@ -29,15 +30,15 @@ type BgRequest =
 	| CheckUpdateRequest
 	| ClearTranslationQueueRequest;
 
-interface TranslateResponse {
-	translated: string;
-	sourceLang: string;
-}
-
 const TRANSLATE_TIMEOUT_MS = 10_000;
 const MAX_CONCURRENT_TRANSLATIONS = 4;
 const MAX_PENDING_TRANSLATIONS = 48;
 const MAX_QUEUE_WAIT_MS = 4000;
+const openaiTranslator = new OpenAIBatchTranslator({
+	maxConcurrency: MAX_CONCURRENT_TRANSLATIONS,
+	maxQueueWaitMs: MAX_QUEUE_WAIT_MS,
+	singleTimeoutMs: TRANSLATE_TIMEOUT_MS,
+});
 const NONCE_KEY_PREFIX = 'ytcd_tab_nonce_';
 const UPDATE_CACHE_KEY = 'yt_canvas_danmaku_update_cache_v1';
 const UPDATE_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
@@ -122,6 +123,7 @@ function compactPendingQueue(): void {
 
 function dropQueuedTranslationsForTab(tabId: number | undefined): void {
 	if (tabId === undefined) return;
+	openaiTranslator.clearTab(tabId);
 	for (let i = pendingHead; i < pendingQueue.length; i++) {
 		const waiter = pendingQueue[i];
 		if (waiter && !waiter.settled && waiter.tabId === tabId) {
@@ -180,24 +182,6 @@ function releaseTranslationSlot(): void {
 	compactPendingQueue();
 }
 
-function isAllowedApiUrl(rawUrl: string): boolean {
-	try {
-		const parsed = new URL(rawUrl);
-		if (parsed.protocol === 'https:') return true;
-		if (
-			parsed.protocol === 'http:' &&
-			(parsed.hostname === 'localhost' ||
-				parsed.hostname === '127.0.0.1' ||
-				parsed.hostname === '[::1]')
-		) {
-			return true;
-		}
-		return false;
-	} catch {
-		return false;
-	}
-}
-
 async function fetchWithTimeout(
 	url: string,
 	init: RequestInit = {},
@@ -230,38 +214,6 @@ async function translateGoogle(
 	const sourceLang = typeof data[2] === 'string' ? data[2] : 'auto';
 	if (!translated) return null;
 	return { translated, sourceLang };
-}
-
-async function translateOpenAI(
-	text: string,
-	cfg: TranslationConfig,
-): Promise<TranslateResponse | null> {
-	if (!cfg.apiUrl || !cfg.apiKey || !isAllowedApiUrl(cfg.apiUrl)) return null;
-	const res = await fetchWithTimeout(cfg.apiUrl, {
-		method: 'POST',
-		headers: {
-			'Content-Type': 'application/json',
-			Authorization: `Bearer ${cfg.apiKey}`,
-		},
-		body: JSON.stringify({
-			model: cfg.modelName || 'gpt-4o-mini',
-			temperature: 0.1,
-			messages: [
-				{
-					role: 'system',
-					content: `Translate the YouTube live chat message concisely into ${cfg.targetLang}. Reply with only the translation.`,
-				},
-				{ role: 'user', content: text },
-			],
-		}),
-	});
-	if (!res.ok) return null;
-	const json = (await res.json()) as {
-		choices?: Array<{ message?: { content?: string } }>;
-	};
-	const translated = json.choices?.[0]?.message?.content?.trim();
-	if (!translated) return null;
-	return { translated, sourceLang: 'auto' };
 }
 
 async function fetchLatestReleaseFromApi(endpoint: string): Promise<{
@@ -418,24 +370,32 @@ export default defineBackground(() => {
 			if (inflight) return inflight;
 
 			const tabId = sender.tab?.id;
-			const task = (async (): Promise<TranslateResponse | null> => {
-				const granted = await acquireTranslationSlot(tabId);
-				if (!granted) return null;
-				try {
-					const again = translationCache.get(cacheKey);
-					if (again) return again;
-					const result =
-						config.provider === 'openai'
-							? await translateOpenAI(text, config)
-							: await translateGoogle(text, config.targetLang);
-					if (result) translationCache.set(cacheKey, result);
-					return result;
-				} catch {
-					return null;
-				} finally {
-					releaseTranslationSlot();
-				}
-			})();
+			const task =
+				config.provider === 'openai'
+					? (async (): Promise<TranslateResponse | null> => {
+							try {
+								const result = await openaiTranslator.translate(text, config, tabId);
+								if (result) translationCache.set(cacheKey, result);
+								return result;
+							} catch {
+								return null;
+							}
+						})()
+					: (async (): Promise<TranslateResponse | null> => {
+							const granted = await acquireTranslationSlot(tabId);
+							if (!granted) return null;
+							try {
+								const again = translationCache.get(cacheKey);
+								if (again) return again;
+								const result = await translateGoogle(text, config.targetLang);
+								if (result) translationCache.set(cacheKey, result);
+								return result;
+							} catch {
+								return null;
+							} finally {
+								releaseTranslationSlot();
+							}
+						})();
 
 			inflightTranslations.set(cacheKey, task);
 			void task.finally(() => {
