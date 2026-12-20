@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-20
+
 ### Changed
 - Added micro-batching for OpenAI-compatible LLM translation in the background service worker: coalesces concurrent messages per endpoint/model/target language into keyed JSON batches (up to 8 messages or 1600 chars per request) with adaptive idle/busy windows, slot-aware draining, reasoning/code-fence response sanitization, and per-tab cancellation to boost throughput and cut prompt token usage.
 - Redesigned the Settings panel, live previews, context menu, status toast, and Document PiP button with a unified cinema-dark theme tailored to YouTube's player chrome: switched to neutral charcoal surfaces, WCAG AA crimson accents, a 3-step type scale, underline navigation tabs, divider-based sections without nested card borders, a sticky status/actions footer, custom sliders/color swatches/role toggles, responsive narrow-viewport layouts, and full `prefers-reduced-motion` / keyboard focus support (with zero `backdrop-filter`).
