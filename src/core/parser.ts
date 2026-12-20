@@ -13,33 +13,47 @@ function argbToHex(color?: number): string | undefined {
 export function extractPlainText(msg?: YtMessageText): string {
 	if (!msg) return '';
 	if (msg.simpleText) return msg.simpleText;
-	if (!msg.runs) return '';
-	return msg.runs.map((r) => r.text ?? r.emoji?.shortcuts?.[0] ?? r.emoji?.emojiId ?? '').join('');
+	const rawRuns = msg.runs;
+	if (!rawRuns || rawRuns.length === 0) return '';
+	let out = '';
+	for (let i = 0; i < rawRuns.length; i++) {
+		const r = rawRuns[i];
+		if (!r) continue;
+		out += r.text ?? r.emoji?.shortcuts?.[0] ?? r.emoji?.emojiId ?? '';
+	}
+	return out;
 }
 
-function parseRuns(
+function parseRunsAndPlainText(
 	msg: YtMessageText | undefined,
 	emojiMode: VisibilityConfig['emojiMode'],
-): MessageRun[] {
-	if (!msg) return [];
+): { runs: MessageRun[]; plainText: string } {
+	if (!msg) return { runs: [], plainText: '' };
 	if (msg.simpleText) {
-		return [{ kind: 'text', text: msg.simpleText }];
+		return { runs: [{ kind: 'text', text: msg.simpleText }], plainText: msg.simpleText };
 	}
-	if (!msg.runs) return [];
+	const rawRuns = msg.runs;
+	if (!rawRuns || rawRuns.length === 0) return { runs: [], plainText: '' };
 	const runs: MessageRun[] = [];
-	for (const r of msg.runs) {
+	let plainText = '';
+	for (let i = 0; i < rawRuns.length; i++) {
+		const r = rawRuns[i];
+		if (!r) continue;
 		if (r.text !== undefined) {
 			runs.push({ kind: 'text', text: r.text, bold: r.bold, italic: r.italics });
+			plainText += r.text;
 		} else if (r.emoji) {
+			const shortcut = r.emoji.shortcuts?.[0] ?? r.emoji.emojiId;
+			plainText += shortcut;
 			if (emojiMode === 'none') continue;
 			const label = r.emoji.image?.accessibility?.accessibilityData?.label ?? r.emoji.emojiId;
-			const shortcut = r.emoji.shortcuts?.[0] ?? r.emoji.emojiId;
 			if (emojiMode === 'label') {
 				runs.push({ kind: 'text', text: label });
 			} else if (emojiMode === 'shortcut') {
 				runs.push({ kind: 'text', text: shortcut });
 			} else {
-				const thumb = r.emoji.image?.thumbnails?.at(-1);
+				const thumbs = r.emoji.image?.thumbnails;
+				const thumb = thumbs && thumbs.length > 0 ? thumbs[thumbs.length - 1] : undefined;
 				if (thumb?.url) {
 					runs.push({ kind: 'emoji', src: thumb.url, alt: label, shortcut });
 				} else {
@@ -48,7 +62,7 @@ function parseRuns(
 			}
 		}
 	}
-	return runs;
+	return { runs, plainText };
 }
 
 function resolveAuthorRole(
@@ -57,15 +71,29 @@ function resolveAuthorRole(
 	viewerId?: string | null,
 ): AuthorRole {
 	if (viewerId && authorId && authorId === viewerId) return 'you';
-	const types = (badges ?? []).map((b) => {
-		const r = b.liveChatAuthorBadgeRenderer;
-		if (!r) return '';
-		return r.customThumbnail ? 'member' : (r.icon?.iconType?.toLowerCase() ?? '');
-	});
-	if (types.includes('owner')) return 'owner';
-	if (types.includes('moderator')) return 'moderator';
-	if (types.includes('verified')) return 'verified';
-	if (types.includes('member')) return 'member';
+	if (!badges || badges.length === 0) return 'normal';
+	// Priority: owner (4) > moderator (3) > verified (2) > member (1) > normal (0)
+	let rank = 0;
+	for (let i = 0; i < badges.length; i++) {
+		const r = badges[i]?.liveChatAuthorBadgeRenderer;
+		if (!r) continue;
+		if (r.customThumbnail) {
+			if (rank < 1) rank = 1;
+			continue;
+		}
+		const iconType = r.icon?.iconType?.toLowerCase();
+		if (iconType === 'owner') return 'owner';
+		if (iconType === 'moderator') {
+			if (rank < 3) rank = 3;
+		} else if (iconType === 'verified') {
+			if (rank < 2) rank = 2;
+		} else if (iconType === 'member') {
+			if (rank < 1) rank = 1;
+		}
+	}
+	if (rank === 3) return 'moderator';
+	if (rank === 2) return 'verified';
+	if (rank === 1) return 'member';
 	return 'normal';
 }
 
@@ -79,7 +107,7 @@ export function parseChatItem(
 		const authorId = r.authorExternalChannelId ?? '';
 		const role = resolveAuthorRole(r.authorBadges, authorId, viewerChannelId);
 		if (role !== 'you' && !visibility[role]) return null;
-		const runs = parseRuns(r.message, visibility.emojiMode);
+		const { runs, plainText } = parseRunsAndPlainText(r.message, visibility.emojiMode);
 		if (runs.length === 0) return null;
 		return {
 			id: r.id,
@@ -89,7 +117,7 @@ export function parseChatItem(
 			authorName: extractPlainText(r.authorName),
 			authorAvatar: r.authorPhoto?.thumbnails?.[0]?.url,
 			runs,
-			plainText: extractPlainText(r.message),
+			plainText,
 		};
 	}
 
@@ -97,6 +125,7 @@ export function parseChatItem(
 		if (!visibility.paidMessage) return null;
 		const r = item.liveChatPaidMessageRenderer;
 		const authorId = r.authorExternalChannelId ?? '';
+		const { runs, plainText } = parseRunsAndPlainText(r.message, visibility.emojiMode);
 		return {
 			id: r.id,
 			kind: 'paid_message',
@@ -104,8 +133,8 @@ export function parseChatItem(
 			authorId,
 			authorName: extractPlainText(r.authorName),
 			authorAvatar: r.authorPhoto?.thumbnails?.[0]?.url,
-			runs: parseRuns(r.message, visibility.emojiMode),
-			plainText: extractPlainText(r.message),
+			runs,
+			plainText,
 			badgeText: extractPlainText(r.purchaseAmountText),
 			headerBg: argbToHex(r.headerBackgroundColor) ?? '#1565c0',
 			bodyBg: argbToHex(r.bodyBackgroundColor) ?? '#1e88e5',
@@ -118,6 +147,7 @@ export function parseChatItem(
 		const authorId = r.authorExternalChannelId ?? '';
 		const stickerThumb =
 			r.sticker?.thumbnails?.find((t) => (t.width ?? 0) >= 64) ?? r.sticker?.thumbnails?.[0];
+		const amount = extractPlainText(r.purchaseAmountText);
 		return {
 			id: r.id,
 			kind: 'paid_sticker',
@@ -126,8 +156,8 @@ export function parseChatItem(
 			authorName: extractPlainText(r.authorName),
 			authorAvatar: r.authorPhoto?.thumbnails?.[0]?.url,
 			runs: [],
-			plainText: extractPlainText(r.purchaseAmountText),
-			badgeText: extractPlainText(r.purchaseAmountText),
+			plainText: amount,
+			badgeText: amount,
 			stickerUrl: stickerThumb?.url,
 			headerBg: argbToHex(r.backgroundColor) ?? '#ffb300',
 			bodyBg: argbToHex(r.moneyChipBackgroundColor) ?? '#ffa000',
@@ -139,6 +169,7 @@ export function parseChatItem(
 		const r = item.liveChatMembershipItemRenderer;
 		const isMilestone = Boolean(r.headerPrimaryText);
 		const authorId = r.authorExternalChannelId ?? '';
+		const { runs, plainText } = parseRunsAndPlainText(r.message, visibility.emojiMode);
 		return {
 			id: r.id,
 			kind: isMilestone ? 'milestone' : 'membership',
@@ -146,8 +177,8 @@ export function parseChatItem(
 			authorId,
 			authorName: extractPlainText(r.authorName),
 			authorAvatar: r.authorPhoto?.thumbnails?.[0]?.url,
-			runs: parseRuns(r.message, visibility.emojiMode),
-			plainText: extractPlainText(r.message),
+			runs,
+			plainText,
 			badgeText: extractPlainText(r.headerPrimaryText ?? r.headerSubtext),
 			headerBg: '#0f9d58',
 			bodyBg: '#0a8043',
@@ -177,14 +208,15 @@ export function parseChatItem(
 	if (item.liveChatViewerEngagementMessageRenderer) {
 		const r = item.liveChatViewerEngagementMessageRenderer;
 		if (!visibility.poll || r.icon?.iconType !== 'POLL') return null;
+		const { runs, plainText } = parseRunsAndPlainText(r.message, visibility.emojiMode);
 		return {
 			id: r.id,
 			kind: 'poll',
 			role: 'normal',
 			authorId: '',
 			authorName: 'Poll',
-			runs: parseRuns(r.message, visibility.emojiMode),
-			plainText: extractPlainText(r.message),
+			runs,
+			plainText,
 			headerBg: '#334155',
 			bodyBg: '#1e293b',
 		};

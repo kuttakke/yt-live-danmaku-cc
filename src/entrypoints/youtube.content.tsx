@@ -18,6 +18,7 @@ import { CONTEXT_MENU_STYLES, ContextMenu, type ContextMenuState } from '../ui/C
 import { DEV_HUD_STYLES, DevBenchHud } from '../ui/DevBenchHud';
 import { SETTINGS_STYLES, SettingsPanel } from '../ui/SettingsPanel';
 import { STATUS_TOAST_STYLES, StatusToast } from '../ui/StatusToast';
+import { UI_THEME_TOKENS } from '../ui/theme';
 import {
 	type ChatConnectionStatus,
 	fetchLiveChatStream,
@@ -96,14 +97,81 @@ function extractChatContinuation(
 	return { continuation, isReplay: Boolean(renderer?.isReplay) };
 }
 
+function extractBalancedJsonObject(text: string, braceStart: number): string | null {
+	if (braceStart < 0 || text[braceStart] !== '{') return null;
+	let depth = 0;
+	let inString = false;
+	let escaped = false;
+	for (let i = braceStart; i < text.length; i++) {
+		const ch = text.charCodeAt(i);
+		if (inString) {
+			if (escaped) {
+				escaped = false;
+			} else if (ch === 92 /* \ */) {
+				escaped = true;
+			} else if (ch === 34 /* " */) {
+				inString = false;
+			}
+			continue;
+		}
+		if (ch === 34 /* " */) {
+			inString = true;
+		} else if (ch === 123 /* { */) {
+			depth++;
+		} else if (ch === 125 /* } */) {
+			depth--;
+			if (depth === 0) return text.slice(braceStart, i + 1);
+		}
+	}
+	return null;
+}
+
 function findInitialDataInPage(): unknown {
 	const winData = (window as unknown as { ytInitialData?: unknown }).ytInitialData;
 	if (winData) return winData;
-	for (const script of Array.from(document.querySelectorAll('script'))) {
-		const text = script.textContent;
+	const scripts = document.querySelectorAll('script');
+	for (let i = 0; i < scripts.length; i++) {
+		const text = scripts[i]?.textContent;
 		if (!text) continue;
 		const marker = text.indexOf('var ytInitialData =');
 		if (marker === -1) continue;
+
+		// Fast path: parse only the tiny liveChatRenderer (~2KB) & currentVideoEndpoint
+		// instead of JSON.parse-ing the entire 1-3MB ytInitialData blob on the main thread.
+		const chatKeyIdx = text.indexOf('"liveChatRenderer":', marker);
+		if (chatKeyIdx !== -1) {
+			const chatBrace = text.indexOf('{', chatKeyIdx + 19);
+			const chatJson = extractBalancedJsonObject(text, chatBrace);
+			if (chatJson) {
+				try {
+					const liveChatRenderer = JSON.parse(chatJson);
+					let currentVideoEndpoint: unknown;
+					const epKeyIdx = text.indexOf('"currentVideoEndpoint":', marker);
+					if (epKeyIdx !== -1) {
+						const epBrace = text.indexOf('{', epKeyIdx + 23);
+						const epJson = extractBalancedJsonObject(text, epBrace);
+						if (epJson) {
+							try {
+								currentVideoEndpoint = JSON.parse(epJson);
+							} catch {
+								// Ignore optional endpoint parse failure.
+							}
+						}
+					}
+					return {
+						currentVideoEndpoint,
+						contents: {
+							twoColumnWatchNextResults: {
+								conversationBar: { liveChatRenderer },
+							},
+						},
+					};
+				} catch {
+					// Fall through to full parse below.
+				}
+			}
+		}
+
 		const start = text.indexOf('{', marker);
 		const end = text.lastIndexOf('}');
 		if (start === -1 || end <= start) continue;
@@ -114,6 +182,15 @@ function findInitialDataInPage(): unknown {
 		}
 	}
 	return null;
+}
+
+const NON_TRANSLATABLE_RE = /^[\s\d\p{P}\p{S}]+$/u;
+const EMOJI_SHORTCUT_RE = /:[a-zA-Z0-9_+-]+:/g;
+
+function shouldSkipTranslation(plainText: string): boolean {
+	const cleaned = plainText.replace(EMOJI_SHORTCUT_RE, '').trim();
+	if (!cleaned) return true;
+	return NON_TRANSLATABLE_RE.test(cleaned);
 }
 
 export default defineContentScript({
@@ -143,7 +220,12 @@ export default defineContentScript({
 		let dependentWaitTimer = 0;
 		let autoWatchTimer = 0;
 		let autoChatObserver: MutationObserver | null = null;
-		const livePaceTimers = new Set<number>();
+		let autoChatResizeObserver: ResizeObserver | null = null;
+		let observedChatFrame: HTMLElement | null = null;
+		let observedChatIframe: HTMLIFrameElement | null = null;
+		let observedChatRect: { width: number; height: number } | null = null;
+		const livePaceQueue: Array<{ dueAt: number; action: YtLiveChatAction }> = [];
+		let livePaceTimer = 0;
 		const recentMsgIds = new LRUCache<string, true>(300);
 		let lastLiveBatchAt = 0;
 		let avgLiveCycleMs = 0;
@@ -156,7 +238,9 @@ export default defineContentScript({
 		let lastSwitchToNativeAt = 0;
 		let currentPlayer: HTMLElement | null = null;
 		let currentVideo: HTMLVideoElement | null = null;
+		let videoListenerAbort: AbortController | null = null;
 		let resizeObserver: ResizeObserver | null = null;
+		let lastStageWidth = 0;
 		let openSettingsFn: (() => void) | null = null;
 		let closeSettingsFn: (() => void) | null = null;
 		let openContextMenuFn: ((state: ContextMenuState) => void) | null = null;
@@ -164,6 +248,10 @@ export default defineContentScript({
 		let latestStatus: ChatConnectionStatus = { phase: 'idle', updatedAt: Date.now() };
 		const statusListeners = new Set<(status: ChatConnectionStatus) => void>();
 		let modalHostEl: HTMLElement | null = null;
+		let mountedUiEl: HTMLElement | null = null;
+		let mountedModalEl: HTMLElement | null = null;
+		let settingsStylesInjected = false;
+		let modalShadowRoot: ShadowRoot | null = null;
 
 		const syncModalHostParent = () => {
 			if (!modalHostEl || !currentPlayer) return;
@@ -190,7 +278,7 @@ export default defineContentScript({
 
 		const translateIfNeeded = async (msg: DanmakuMessage): Promise<DanmakuMessage> => {
 			const tl = configStore.current.translation;
-			if (!tl.enabled || !msg.plainText.trim()) return msg;
+			if (!tl.enabled || shouldSkipTranslation(msg.plainText)) return msg;
 			let res: { translated?: string; sourceLang?: string } | null = null;
 			try {
 				res = (await browser.runtime.sendMessage({
@@ -270,7 +358,8 @@ export default defineContentScript({
 		};
 
 		const getBackfillWindowMs = (): number => {
-			const width = currentPlayer?.getBoundingClientRect().width || 1280;
+			const width =
+				lastStageWidth > 0 ? lastStageWidth : currentPlayer?.getBoundingClientRect().width || 1280;
 			const rate = currentVideo?.playbackRate || 1;
 			return Math.ceil(resolveMaxItemDurationMs(configStore.current, width) * rate) + 1000;
 		};
@@ -344,12 +433,38 @@ export default defineContentScript({
 		};
 
 		const clearLivePaceTimers = () => {
-			for (const id of livePaceTimers) {
-				clearTimeout(id);
+			if (livePaceTimer) {
+				clearTimeout(livePaceTimer);
+				livePaceTimer = 0;
 			}
-			livePaceTimers.clear();
+			livePaceQueue.length = 0;
 			lastLiveBatchAt = 0;
 			avgLiveCycleMs = 0;
+		};
+
+		const scheduleNextPaceDrain = () => {
+			if (livePaceTimer || livePaceQueue.length === 0) return;
+			const first = livePaceQueue[0];
+			if (!first) return;
+			const waitMs = Math.max(0, Math.round(first.dueAt - performance.now()));
+			livePaceTimer = window.setTimeout(() => {
+				livePaceTimer = 0;
+				const now = performance.now();
+				const ready: YtLiveChatAction[] = [];
+				let splitIdx = 0;
+				// Coalesce items due within the next ~16ms frame into one batch.
+				while (splitIdx < livePaceQueue.length) {
+					const entry = livePaceQueue[splitIdx];
+					if (!entry || entry.dueAt > now + 16) break;
+					ready.push(entry.action);
+					splitIdx++;
+				}
+				if (splitIdx > 0) {
+					livePaceQueue.splice(0, splitIdx);
+					handleActions(ready);
+				}
+				scheduleNextPaceDrain();
+			}, waitMs);
 		};
 
 		const extractActionTimestampMs = (action: YtLiveChatAction): number | null => {
@@ -404,6 +519,8 @@ export default defineContentScript({
 			const maxTs = validTs.length >= 2 ? Math.max(...validTs) : 0;
 			const spanMs = maxTs - minTs;
 
+			const immediateAdditions: YtLiveChatAction[] = [];
+			let queuedAny = false;
 			for (let i = 0; i < additions.length; i++) {
 				const action = additions[i];
 				if (!action) continue;
@@ -413,18 +530,27 @@ export default defineContentScript({
 						? Math.round(((ts - minTs) / spanMs) * paceWindow)
 						: Math.round((i / additions.length) * paceWindow);
 				if (delayMs <= 16) {
-					handleActions([action]);
+					immediateAdditions.push(action);
 				} else {
-					const timerId = window.setTimeout(() => {
-						livePaceTimers.delete(timerId);
-						handleActions([action]);
-					}, delayMs);
-					livePaceTimers.add(timerId);
+					livePaceQueue.push({ dueAt: now + delayMs, action });
+					queuedAny = true;
 				}
+			}
+			if (immediateAdditions.length > 0) {
+				handleActions(immediateAdditions);
+			}
+			if (queuedAny) {
+				livePaceQueue.sort((a, b) => a.dueAt - b.dueAt);
+				// Reschedule if the newly queued head is earlier than the current timer.
+				if (livePaceTimer) {
+					clearTimeout(livePaceTimer);
+					livePaceTimer = 0;
+				}
+				scheduleNextPaceDrain();
 			}
 		};
 
-		const syncCanvasSize = () => {
+		const syncCanvasSize = (rectOverride?: { width: number; height: number }) => {
 			if (!currentPlayer) return;
 			if (currentPlayer.isConnected && !engine.element.isConnected) {
 				const uiHost = currentPlayer.querySelector('#yt-cd-ui-host');
@@ -434,9 +560,16 @@ export default defineContentScript({
 					currentPlayer.append(engine.element);
 				}
 			}
-			const rect = currentPlayer.getBoundingClientRect();
-			if (rect.width > 0 && rect.height > 0) {
-				engine.resize(rect.width, rect.height);
+			let w = rectOverride?.width ?? 0;
+			let h = rectOverride?.height ?? 0;
+			if (w <= 0 || h <= 0) {
+				const rect = currentPlayer.getBoundingClientRect();
+				w = rect.width;
+				h = rect.height;
+			}
+			if (w > 0 && h > 0) {
+				lastStageWidth = w;
+				engine.resize(w, h);
 			}
 			engine.reattach?.();
 			if (currentVideo) engine.setPaused(currentVideo.paused);
@@ -461,7 +594,11 @@ export default defineContentScript({
 		const switchRenderEngine = (next: DanmakuConfig) => {
 			if (next.general.renderEngine === engineMode) return;
 			closeContextMenuFn?.();
-			engine.clear();
+			if (engine.destroy) {
+				engine.destroy();
+			} else {
+				engine.clear();
+			}
 			engine.element.remove();
 			engineMode = next.general.renderEngine;
 			engine = createEngine(next);
@@ -470,11 +607,19 @@ export default defineContentScript({
 
 		const isNativeChatVisible = (): boolean => {
 			if (document.fullscreenElement || pip.isActive) return false;
-			const frame = document.querySelector<HTMLElement>('ytd-live-chat-frame');
+			const frame = observedChatFrame?.isConnected
+				? observedChatFrame
+				: document.querySelector<HTMLElement>('ytd-live-chat-frame');
 			if (!frame || frame.hasAttribute('collapsed')) return false;
-			const iframe = frame.querySelector<HTMLIFrameElement>('#chatframe');
+			const iframe = observedChatIframe?.isConnected
+				? observedChatIframe
+				: frame.querySelector<HTMLIFrameElement>('#chatframe');
 			if (!iframe) return false;
+			if (observedChatRect && observedChatIframe === iframe) {
+				return observedChatRect.width > 50 && observedChatRect.height > 50;
+			}
 			const rect = iframe.getBoundingClientRect();
+			observedChatRect = { width: rect.width, height: rect.height };
 			return rect.width > 50 && rect.height > 50;
 		};
 
@@ -500,6 +645,19 @@ export default defineContentScript({
 			}
 			autoChatObserver?.disconnect();
 			autoChatObserver = null;
+			autoChatResizeObserver?.disconnect();
+			autoChatResizeObserver = null;
+			observedChatFrame = null;
+			observedChatIframe = null;
+			observedChatRect = null;
+		};
+
+		const clearBackgroundTranslations = () => {
+			try {
+				void browser.runtime.sendMessage({ type: 'clearTranslationQueue' }).catch(() => {});
+			} catch {
+				// Ignore outside extension context.
+			}
 		};
 
 		const stopFetching = () => {
@@ -508,6 +666,7 @@ export default defineContentScript({
 			activeStreamInfo = null;
 			stopAutoWatch();
 			stopDirectStream();
+			clearBackgroundTranslations();
 			replayClock.reset();
 			awaitingNativeBackfill = false;
 			seekTargetVideoMs = null;
@@ -650,22 +809,68 @@ export default defineContentScript({
 
 		const startAutoWatch = () => {
 			stopAutoWatch();
-			const observeChatFrame = () => {
+			const bindChatObservers = (): boolean => {
 				const frame = document.querySelector<HTMLElement>('ytd-live-chat-frame');
-				if (!frame) return;
-				autoChatObserver?.disconnect();
-				autoChatObserver = new MutationObserver(() => syncAutoSource());
-				autoChatObserver.observe(frame, {
-					attributes: true,
-					attributeFilter: ['collapsed', 'hidden', 'style', 'class'],
-					childList: true,
-				});
+				if (!frame) return false;
+				const iframe = frame.querySelector<HTMLIFrameElement>('#chatframe');
+
+				if (observedChatFrame !== frame) {
+					autoChatObserver?.disconnect();
+					observedChatFrame = frame;
+					autoChatObserver = new MutationObserver(() => {
+						if (!frame.isConnected) {
+							observedChatFrame = null;
+							observedChatIframe = null;
+							observedChatRect = null;
+							ensureAutoDiscovery();
+							syncAutoSource();
+							return;
+						}
+						bindChatObservers();
+						syncAutoSource();
+					});
+					autoChatObserver.observe(frame, {
+						attributes: true,
+						attributeFilter: ['collapsed', 'hidden', 'style', 'class'],
+						childList: true,
+					});
+				}
+
+				if (iframe && observedChatIframe !== iframe) {
+					autoChatResizeObserver?.disconnect();
+					observedChatIframe = iframe;
+					observedChatRect = null;
+					autoChatResizeObserver = new ResizeObserver((entries) => {
+						const rect = entries[0]?.contentRect;
+						if (rect) {
+							observedChatRect = { width: rect.width, height: rect.height };
+						}
+						syncAutoSource();
+					});
+					autoChatResizeObserver.observe(iframe);
+				}
+
+				return Boolean(observedChatFrame && observedChatIframe);
 			};
-			observeChatFrame();
-			autoWatchTimer = window.setInterval(() => {
-				if (!autoChatObserver) observeChatFrame();
-				syncAutoSource();
-			}, 1200);
+
+			const ensureAutoDiscovery = () => {
+				if (autoWatchTimer) return;
+				let attempts = 0;
+				autoWatchTimer = window.setInterval(() => {
+					attempts++;
+					const bound = bindChatObservers();
+					syncAutoSource();
+					// Stop polling once the chat iframe is observed (or after ~20s if video has no sidebar chat).
+					if (bound || attempts >= 16) {
+						clearInterval(autoWatchTimer);
+						autoWatchTimer = 0;
+					}
+				}, 1200);
+			};
+
+			if (!bindChatObservers()) {
+				ensureAutoDiscovery();
+			}
 		};
 
 		const resolveChatContinuation = async (
@@ -930,7 +1135,27 @@ export default defineContentScript({
 			controls.prepend(toggleBtn, settingsBtn, ...(pip.isSupported ? [pipBtn] : []));
 		};
 
+		const ensureSettingsStyles = () => {
+			if (settingsStylesInjected || !modalShadowRoot) return;
+			settingsStylesInjected = true;
+			const styleEl = document.createElement('style');
+			styleEl.textContent = SETTINGS_STYLES;
+			modalShadowRoot.prepend(styleEl);
+		};
+
 		const mountUiOverlay = (player: HTMLElement) => {
+			// Properly unmount previous Preact trees so useEffect cleanups run (no leaked subscriptions/listeners).
+			if (mountedUiEl) {
+				render(null, mountedUiEl);
+				mountedUiEl = null;
+			}
+			if (mountedModalEl) {
+				render(null, mountedModalEl);
+				mountedModalEl = null;
+			}
+			settingsStylesInjected = false;
+			modalShadowRoot = null;
+
 			player.querySelector('#yt-cd-ui-host')?.remove();
 			const uiHost = document.createElement('div');
 			uiHost.id = 'yt-cd-ui-host';
@@ -951,14 +1176,19 @@ export default defineContentScript({
 			modalHost.id = 'yt-cd-modal-host';
 			modalHost.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483645;';
 			const modalShadow = modalHost.attachShadow({ mode: 'open' });
+			modalShadowRoot = modalShadow;
 
+			// Inject lightweight theme tokens + ContextMenu styles upfront;
+			// defer large SETTINGS_STYLES until first Settings open.
 			const modalStyleEl = document.createElement('style');
-			modalStyleEl.textContent = `${SETTINGS_STYLES}\n${CONTEXT_MENU_STYLES}\n.interactive{pointer-events:auto;}`;
+			modalStyleEl.textContent = `${UI_THEME_TOKENS}\n${CONTEXT_MENU_STYLES}\n.interactive{pointer-events:auto;}`;
 			modalShadow.append(modalStyleEl);
 
 			const modalMountEl = document.createElement('div');
 			modalShadow.append(modalMountEl);
 			modalHostEl = modalHost;
+			mountedUiEl = uiMountEl;
+			mountedModalEl = modalMountEl;
 
 			function PlayerHudApp() {
 				const [cfg, setCfg] = useState<DanmakuConfig>(configStore.current);
@@ -1024,7 +1254,9 @@ export default defineContentScript({
 				};
 
 				useEffect(() => {
+					let prevConfig = configStore.current;
 					openSettingsFn = () => {
+						ensureSettingsStyles();
 						syncModalHostParent();
 						setSettingsOpen((v) => !v);
 					};
@@ -1036,16 +1268,29 @@ export default defineContentScript({
 					closeContextMenuFn = closeMenu;
 					statusListeners.add(setConnStatus);
 					const unsub = configStore.subscribe((next) => {
+						const prev = prevConfig;
+						prevConfig = next;
 						setCfg(next);
-						filter.updateConfig(next.filter);
-						updatePlayerButtonTitles(currentPlayer, next);
+						if (next.filter !== prev.filter) {
+							filter.updateConfig(next.filter);
+						}
+						if (next.general !== prev.general) {
+							updatePlayerButtonTitles(currentPlayer, next);
+						}
 						if (!next.general.enabled) {
+							closeContextMenuFn?.();
 							clearLivePaceTimers();
+							clearBackgroundTranslations();
 							engine.clear();
 						}
 						if (next.general.renderEngine !== engineMode) {
 							switchRenderEngine(next);
-						} else {
+						} else if (
+							next.appearance !== prev.appearance ||
+							next.motion !== prev.motion ||
+							next.visibility !== prev.visibility ||
+							next.general.enabled !== prev.general.enabled
+						) {
 							engine.updateConfig(next);
 						}
 						const fetchModeChanged =
@@ -1080,7 +1325,10 @@ export default defineContentScript({
 								onUpdate={(section, patch) => void configStore.update(section, patch)}
 								onReset={() => void configStore.reset()}
 								onClose={() => setSettingsOpen(false)}
-								onClearScreen={() => engine.clear()}
+								onClearScreen={() => {
+									closeContextMenuFn?.();
+									engine.clear();
+								}}
 								onSendTestDanmaku={() => {
 									const ts = Date.now();
 									const locale = resolveLocale(configStore.current.general.language);
@@ -1156,47 +1404,64 @@ export default defineContentScript({
 			syncModalHostParent();
 		};
 
-		const attachToPlayer = (ytData?: unknown) => {
-			const player = document.querySelector<HTMLElement>('#movie_player');
-			const video = player?.querySelector<HTMLVideoElement>('video');
-			if (!player || !video) return;
+		const bindVideoListeners = (video: HTMLVideoElement) => {
+			videoListenerAbort?.abort();
+			videoListenerAbort = new AbortController();
+			const { signal } = videoListenerAbort;
 
-			if (currentPlayer !== player) {
-				currentPlayer = player;
-				currentVideo = video;
-
-				mountEngineLayer(player);
-
-				resizeObserver?.disconnect();
-				resizeObserver = new ResizeObserver(() => syncCanvasSize());
-				resizeObserver.observe(player);
-
-				video.addEventListener('pause', () => engine.setPaused(true));
-				video.addEventListener('play', () => engine.setPaused(false));
-				video.addEventListener('playing', () => {
+			video.addEventListener('pause', () => engine.setPaused(true), { signal });
+			video.addEventListener('play', () => engine.setPaused(false), { signal });
+			video.addEventListener(
+				'playing',
+				() => {
 					engine.setPaused(false);
 					if (!isSeeking && !video.seeking) lastPlaybackTime = video.currentTime;
-				});
-				video.addEventListener('loadeddata', () => {
+				},
+				{ signal },
+			);
+			video.addEventListener(
+				'loadeddata',
+				() => {
 					if (!isSeeking && !video.seeking) lastPlaybackTime = video.currentTime;
-				});
-				video.addEventListener('timeupdate', () => {
+				},
+				{ signal },
+			);
+			video.addEventListener(
+				'timeupdate',
+				() => {
 					if (!isSeeking && !video.seeking) lastPlaybackTime = video.currentTime;
-				});
-				video.addEventListener('seeking', () => {
+				},
+				{ signal },
+			);
+			video.addEventListener(
+				'seeking',
+				() => {
 					if (!isSeeking) {
 						seekStartTime = lastPlaybackTime;
 						isSeeking = true;
 					}
-				});
-				video.addEventListener('enterpictureinpicture', () => {
+				},
+				{ signal },
+			);
+			video.addEventListener(
+				'enterpictureinpicture',
+				() => {
 					clearLivePaceTimers();
+					closeContextMenuFn?.();
 					engine.clear();
-				});
-				video.addEventListener('leavepictureinpicture', () => {
+				},
+				{ signal },
+			);
+			video.addEventListener(
+				'leavepictureinpicture',
+				() => {
 					syncCanvasSize();
-				});
-				video.addEventListener('seeked', () => {
+				},
+				{ signal },
+			);
+			video.addEventListener(
+				'seeked',
+				() => {
 					const nextTime = video.currentTime;
 					const prevTime = seekStartTime ?? lastPlaybackTime;
 					isSeeking = false;
@@ -1231,11 +1496,43 @@ export default defineContentScript({
 					const rate = video.playbackRate || 1;
 					engine.seekBy(deltaVideoMs / rate);
 					hydrateDirectReplayWindow();
-				});
-				lastPlaybackTime = video.readyState >= 1 ? video.currentTime : null;
+				},
+				{ signal },
+			);
+			lastPlaybackTime = video.readyState >= 1 ? video.currentTime : null;
+		};
 
+		const attachToPlayer = (ytData?: unknown) => {
+			const player = document.querySelector<HTMLElement>('#movie_player');
+			const video = player?.querySelector<HTMLVideoElement>('video');
+			if (!player || !video) return;
+
+			const playerChanged = currentPlayer !== player;
+			const videoChanged = currentVideo !== video;
+			if (playerChanged) {
+				currentPlayer = player;
+				currentVideo = video;
+
+				mountEngineLayer(player);
+
+				resizeObserver?.disconnect();
+				resizeObserver = new ResizeObserver((entries) => {
+					const rect = entries[0]?.contentRect;
+					if (rect && rect.width > 0 && rect.height > 0) {
+						syncCanvasSize({ width: rect.width, height: rect.height });
+					} else {
+						syncCanvasSize();
+					}
+				});
+				resizeObserver.observe(player);
+
+				bindVideoListeners(video);
 				injectPlayerButtons(player);
 				mountUiOverlay(player);
+			} else if (videoChanged) {
+				currentVideo = video;
+				bindVideoListeners(video);
+				engine.setPaused(video.paused);
 			}
 
 			void startIndependentFetch(ytData);

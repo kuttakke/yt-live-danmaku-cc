@@ -6,8 +6,14 @@ async function sha1Hex(input: string): Promise<string> {
 	return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+const COOKIE_PATTERNS = new Map<string, RegExp>([
+	['SAPISID', /(?:^|;\s*)SAPISID=([^;]+)/],
+	['__Secure-3PAPISID', /(?:^|;\s*)__Secure-3PAPISID=([^;]+)/],
+]);
+
 function getCookie(name: string): string | null {
-	const match = document.cookie.match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
+	const pattern = COOKIE_PATTERNS.get(name) ?? new RegExp(`(?:^|;\\s*)${name}=([^;]+)`);
+	const match = document.cookie.match(pattern);
 	return match?.[1] ?? null;
 }
 

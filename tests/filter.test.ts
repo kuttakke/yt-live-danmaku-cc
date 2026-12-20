@@ -60,4 +60,19 @@ describe('MessageFilter', () => {
 		expect(out).not.toBeNull();
 		expect(out?.plainText).toBe('very *** :smile:');
 	});
+
+	it('returns original message reference untouched on non-matching input and matches longest plain phrases first', () => {
+		const f = new MessageFilter({
+			...DEFAULT_CONFIG.filter,
+			mutedMode: 'word',
+			replacement: '[X]',
+			useRegexp: false,
+			mutedWords: ['foo', 'foobar'],
+		});
+		const clean = msg('completely normal chat');
+		expect(f.apply(clean)).toBe(clean);
+
+		const hit = f.apply(msg('watch foobar and foo'));
+		expect(hit?.plainText).toBe('watch [X] and [X]');
+	});
 });
