@@ -10,7 +10,7 @@ export function deepMerge<T>(base: T, patch: unknown): T {
 	if (!patch || typeof patch !== 'object') return structuredClone(base);
 	const result = structuredClone(base) as Record<string, unknown>;
 	for (const [key, val] of Object.entries(patch as Record<string, unknown>)) {
-		if (!(key in result) || val === undefined || val === null) continue;
+		if (!Object.hasOwn(result, key) || val === undefined || val === null) continue;
 		const baseVal = result[key];
 		if (Array.isArray(baseVal)) {
 			if (Array.isArray(val)) {
@@ -31,11 +31,17 @@ export function deepMerge<T>(base: T, patch: unknown): T {
 	return result as T;
 }
 
+const PERSIST_DEBOUNCE_MS = 180;
+
 export class ConfigStore {
 	#config: DanmakuConfig = structuredClone(DEFAULT_CONFIG);
 	#listeners = new Set<Listener>();
 	#loaded = false;
 	#storageListenerAttached = false;
+	#flushListenersAttached = false;
+	#persistTimer: ReturnType<typeof setTimeout> | null = null;
+	#persistWaiters: Array<() => void> = [];
+	#lastPersistedJson: string | null = null;
 
 	get current(): DanmakuConfig {
 		return this.#config;
@@ -54,6 +60,7 @@ export class ConfigStore {
 		this.#loaded = true;
 		setActiveLocale(this.#config.general.language);
 		this.#attachStorageListener();
+		this.#attachFlushListeners();
 		return this.#config;
 	}
 
@@ -70,14 +77,23 @@ export class ConfigStore {
 		};
 		setActiveLocale(this.#config.general.language);
 		this.#notify();
-		await this.#persist();
+		await this.#schedulePersist();
 	}
 
 	async reset(): Promise<void> {
 		this.#config = structuredClone(DEFAULT_CONFIG);
 		setActiveLocale(this.#config.general.language);
 		this.#notify();
-		await this.#persist();
+		await this.flushPersist();
+	}
+
+	async flushPersist(): Promise<void> {
+		if (this.#persistTimer !== null) {
+			globalThis.clearTimeout(this.#persistTimer);
+			this.#persistTimer = null;
+		}
+		await this.#persistNow();
+		this.#resolvePersistWaiters();
 	}
 
 	subscribe(listener: Listener): () => void {
@@ -96,8 +112,12 @@ export class ConfigStore {
 				if (areaName !== 'local') return;
 				const nextRaw = changes[STORAGE_KEY]?.newValue;
 				if (!nextRaw) return;
+				const nextJson = JSON.stringify(nextRaw);
+				if (nextJson === this.#lastPersistedJson) return;
 				const merged = deepMerge(DEFAULT_CONFIG, nextRaw);
-				if (JSON.stringify(merged) === JSON.stringify(this.#config)) return;
+				const mergedJson = JSON.stringify(merged);
+				if (mergedJson === JSON.stringify(this.#config)) return;
+				this.#lastPersistedJson = mergedJson;
 				this.#config = merged;
 				setActiveLocale(this.#config.general.language);
 				this.#notify();
@@ -107,14 +127,54 @@ export class ConfigStore {
 		}
 	}
 
+	#attachFlushListeners(): void {
+		if (this.#flushListenersAttached) return;
+		if (typeof window === 'undefined') return;
+		this.#flushListenersAttached = true;
+		const flushIfPending = () => {
+			if (this.#persistTimer !== null) {
+				void this.flushPersist();
+			}
+		};
+		window.addEventListener('pagehide', flushIfPending);
+		if (typeof document !== 'undefined') {
+			document.addEventListener('visibilitychange', () => {
+				if (document.visibilityState === 'hidden') flushIfPending();
+			});
+		}
+	}
+
 	#notify(): void {
 		for (const listener of this.#listeners) {
 			listener(this.#config);
 		}
 	}
 
-	async #persist(): Promise<void> {
+	#schedulePersist(): Promise<void> {
+		if (this.#persistTimer !== null) {
+			globalThis.clearTimeout(this.#persistTimer);
+		}
+		return new Promise((resolve) => {
+			this.#persistWaiters.push(resolve);
+			this.#persistTimer = globalThis.setTimeout(() => {
+				this.#persistTimer = null;
+				void this.#persistNow().finally(() => {
+					this.#resolvePersistWaiters();
+				});
+			}, PERSIST_DEBOUNCE_MS);
+		});
+	}
+
+	#resolvePersistWaiters(): void {
+		if (this.#persistWaiters.length === 0) return;
+		const waiters = this.#persistWaiters;
+		this.#persistWaiters = [];
+		for (const resolve of waiters) resolve();
+	}
+
+	async #persistNow(): Promise<void> {
 		try {
+			this.#lastPersistedJson = JSON.stringify(this.#config);
 			await browser.storage.local.set({ [STORAGE_KEY]: this.#config });
 		} catch {
 			// Ignore storage errors outside extension context.

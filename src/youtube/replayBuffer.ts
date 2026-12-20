@@ -14,6 +14,31 @@ function lowerBound(arr: number[], target: number): number {
 const MAX_STEP_MS = 5000;
 const EVICT_BEHIND_MS = 60_000;
 const MAX_BUFFERED_TIMESTAMPS = 6000;
+const MAX_BUFFERED_ACTIONS = 20_000;
+
+function extractActionDedupKey(action: YtLiveChatAction): string | null {
+	if (action.addChatItemAction?.item) {
+		const item = action.addChatItemAction.item;
+		const id =
+			item.liveChatTextMessageRenderer?.id ??
+			item.liveChatPaidMessageRenderer?.id ??
+			item.liveChatPaidStickerRenderer?.id ??
+			item.liveChatMembershipItemRenderer?.id ??
+			item.liveChatSponsorshipsGiftPurchaseAnnouncementRenderer?.id ??
+			item.liveChatViewerEngagementMessageRenderer?.id;
+		return id ? `add:${id}` : null;
+	}
+	if (action.markChatItemAsDeletedAction?.targetItemId) {
+		return `del:${action.markChatItemAsDeletedAction.targetItemId}`;
+	}
+	if (action.markChatItemsByAuthorAsDeletedAction?.externalChannelId) {
+		return `delAuthor:${action.markChatItemsByAuthorAsDeletedAction.externalChannelId}`;
+	}
+	if (action.replaceChatItemAction?.targetItemId) {
+		return `rep:${action.replaceChatItemAction.targetItemId}`;
+	}
+	return null;
+}
 
 export interface TimedReplayAction {
 	offsetMs: number;
@@ -22,11 +47,17 @@ export interface TimedReplayAction {
 
 export class ReplayActionBuffer {
 	#map = new Map<number, YtLiveChatAction[]>();
+	#bucketKeys = new Map<number, Set<string>>();
 	#sortedTimes: number[] = [];
+	#totalActions = 0;
 	#lastOffset = 0;
 
 	get size(): number {
 		return this.#map.size;
+	}
+
+	get actionCount(): number {
+		return this.#totalActions;
 	}
 
 	pushActions(rawActions: YtReplayChatItemAction[]): void {
@@ -36,9 +67,12 @@ export class ReplayActionBuffer {
 			const time = Number(replay.videoOffsetTimeMsec);
 			if (!Number.isFinite(time)) continue;
 			let list = this.#map.get(time);
+			let keys = this.#bucketKeys.get(time);
 			if (!list) {
 				list = [];
+				keys = new Set();
 				this.#map.set(time, list);
+				this.#bucketKeys.set(time, keys);
 				const len = this.#sortedTimes.length;
 				if (len === 0 || (this.#sortedTimes[len - 1] ?? -Infinity) < time) {
 					this.#sortedTimes.push(time);
@@ -47,7 +81,15 @@ export class ReplayActionBuffer {
 					this.#sortedTimes.splice(idx, 0, time);
 				}
 			}
-			list.push(...replay.actions);
+			for (const action of replay.actions) {
+				const dedupKey = extractActionDedupKey(action);
+				if (dedupKey && keys) {
+					if (keys.has(dedupKey)) continue;
+					keys.add(dedupKey);
+				}
+				list.push(action);
+				this.#totalActions++;
+			}
 		}
 		this.#evictOverflow();
 	}
@@ -106,8 +148,19 @@ export class ReplayActionBuffer {
 
 	clear(): void {
 		this.#map.clear();
+		this.#bucketKeys.clear();
 		this.#sortedTimes.length = 0;
+		this.#totalActions = 0;
 		this.#lastOffset = 0;
+	}
+
+	#deleteTimestampBucket(ts: number): void {
+		const list = this.#map.get(ts);
+		if (list) {
+			this.#totalActions = Math.max(0, this.#totalActions - list.length);
+			this.#map.delete(ts);
+		}
+		this.#bucketKeys.delete(ts);
 	}
 
 	#evictBefore(cutoffMs: number): void {
@@ -116,16 +169,25 @@ export class ReplayActionBuffer {
 		if (cutIdx <= 0) return;
 		const removed = this.#sortedTimes.splice(0, cutIdx);
 		for (const ts of removed) {
-			this.#map.delete(ts);
+			this.#deleteTimestampBucket(ts);
 		}
 	}
 
 	#evictOverflow(): void {
-		if (this.#sortedTimes.length <= MAX_BUFFERED_TIMESTAMPS) return;
-		const excess = this.#sortedTimes.length - MAX_BUFFERED_TIMESTAMPS;
-		const removed = this.#sortedTimes.splice(0, excess);
-		for (const ts of removed) {
-			this.#map.delete(ts);
+		let cutIdx = 0;
+		if (this.#sortedTimes.length > MAX_BUFFERED_TIMESTAMPS) {
+			cutIdx = this.#sortedTimes.length - MAX_BUFFERED_TIMESTAMPS;
+			for (let i = 0; i < cutIdx; i++) {
+				const ts = this.#sortedTimes[i];
+				if (ts !== undefined) this.#deleteTimestampBucket(ts);
+			}
+		}
+		while (this.#totalActions > MAX_BUFFERED_ACTIONS && cutIdx < this.#sortedTimes.length) {
+			const ts = this.#sortedTimes[cutIdx++];
+			if (ts !== undefined) this.#deleteTimestampBucket(ts);
+		}
+		if (cutIdx > 0) {
+			this.#sortedTimes.splice(0, cutIdx);
 		}
 	}
 }

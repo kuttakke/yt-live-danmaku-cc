@@ -24,4 +24,13 @@ describe('configStore deepMerge', () => {
 		expect(merged.filter.mutedAuthors).toEqual([]);
 		expect('unknownSection' in merged).toBe(false);
 	});
+
+	it('ignores prototype-chain keys during deepMerge', () => {
+		const payload = JSON.parse(
+			'{"__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}},"appearance":{"fontSize":30}}',
+		) as unknown;
+		const merged = deepMerge(DEFAULT_CONFIG, payload);
+		expect(merged.appearance.fontSize).toBe(30);
+		expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+	});
 });

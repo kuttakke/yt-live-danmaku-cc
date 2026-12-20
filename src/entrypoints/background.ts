@@ -19,7 +19,15 @@ interface CheckUpdateRequest {
 	force?: boolean;
 }
 
-type BgRequest = TranslateRequest | NonceRequest | CheckUpdateRequest;
+interface ClearTranslationQueueRequest {
+	type: 'clearTranslationQueue';
+}
+
+type BgRequest =
+	| TranslateRequest
+	| NonceRequest
+	| CheckUpdateRequest
+	| ClearTranslationQueueRequest;
 
 interface TranslateResponse {
 	translated: string;
@@ -28,6 +36,8 @@ interface TranslateResponse {
 
 const TRANSLATE_TIMEOUT_MS = 10_000;
 const MAX_CONCURRENT_TRANSLATIONS = 4;
+const MAX_PENDING_TRANSLATIONS = 48;
+const MAX_QUEUE_WAIT_MS = 4000;
 const NONCE_KEY_PREFIX = 'ytcd_tab_nonce_';
 const UPDATE_CACHE_KEY = 'yt_canvas_danmaku_update_cache_v1';
 const UPDATE_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
@@ -40,6 +50,7 @@ const GITHUB_LATEST_RELEASE_API_ENDPOINTS = [
 const GITHUB_RELEASES_PAGE = 'https://github.com/kuttakke/yt-live-danmaku-cc/releases';
 
 const translationCache = new LRUCache<string, TranslateResponse>(1000);
+const inflightTranslations = new Map<string, Promise<TranslateResponse | null>>();
 const tabNonces = new Map<number, string>();
 const pendingNonces = new Map<number, Promise<string>>();
 let pendingUpdateCheck: Promise<UpdateCheckResult> | null = null;
@@ -87,26 +98,86 @@ async function getOrCreateTabNonce(tabId: number): Promise<string> {
 	}
 }
 
-let activeTranslations = 0;
-const pendingQueue: Array<() => void> = [];
+interface QueuedTranslationWaiter {
+	tabId: number | undefined;
+	enqueuedAt: number;
+	settled: boolean;
+	resolve: (granted: boolean) => void;
+}
 
-function acquireTranslationSlot(): Promise<void> {
+let activeTranslations = 0;
+const pendingQueue: QueuedTranslationWaiter[] = [];
+let pendingHead = 0;
+
+function compactPendingQueue(): void {
+	if (pendingHead === 0) return;
+	if (pendingHead >= pendingQueue.length) {
+		pendingQueue.length = 0;
+		pendingHead = 0;
+	} else if (pendingHead > 32) {
+		pendingQueue.splice(0, pendingHead);
+		pendingHead = 0;
+	}
+}
+
+function dropQueuedTranslationsForTab(tabId: number | undefined): void {
+	if (tabId === undefined) return;
+	for (let i = pendingHead; i < pendingQueue.length; i++) {
+		const waiter = pendingQueue[i];
+		if (waiter && !waiter.settled && waiter.tabId === tabId) {
+			waiter.settled = true;
+			waiter.resolve(false);
+		}
+	}
+}
+
+function acquireTranslationSlot(tabId: number | undefined): Promise<boolean> {
 	if (activeTranslations < MAX_CONCURRENT_TRANSLATIONS) {
 		activeTranslations++;
-		return Promise.resolve();
+		return Promise.resolve(true);
 	}
 	return new Promise((resolve) => {
-		pendingQueue.push(() => {
-			activeTranslations++;
-			resolve();
-		});
+		const waiter: QueuedTranslationWaiter = {
+			tabId,
+			enqueuedAt: Date.now(),
+			settled: false,
+			resolve,
+		};
+		pendingQueue.push(waiter);
+
+		// Evict oldest unsettled waiters if queue exceeds capacity.
+		let liveCount = 0;
+		for (let i = pendingHead; i < pendingQueue.length; i++) {
+			if (!pendingQueue[i]?.settled) liveCount++;
+		}
+		while (liveCount > MAX_PENDING_TRANSLATIONS && pendingHead < pendingQueue.length) {
+			const oldest = pendingQueue[pendingHead++];
+			if (oldest && !oldest.settled) {
+				oldest.settled = true;
+				oldest.resolve(false);
+				liveCount--;
+			}
+		}
+		compactPendingQueue();
 	});
 }
 
 function releaseTranslationSlot(): void {
 	activeTranslations = Math.max(0, activeTranslations - 1);
-	const next = pendingQueue.shift();
-	next?.();
+	const now = Date.now();
+	while (pendingHead < pendingQueue.length) {
+		const next = pendingQueue[pendingHead++];
+		if (!next || next.settled) continue;
+		next.settled = true;
+		if (now - next.enqueuedAt > MAX_QUEUE_WAIT_MS) {
+			next.resolve(false);
+			continue;
+		}
+		activeTranslations++;
+		next.resolve(true);
+		break;
+	}
+	compactPendingQueue();
 }
 
 function isAllowedApiUrl(rawUrl: string): boolean {
@@ -310,6 +381,7 @@ async function checkForUpdates(force = false): Promise<UpdateCheckResult> {
 export default defineBackground(() => {
 	browser.tabs.onRemoved.addListener((tabId) => {
 		tabNonces.delete(tabId);
+		dropQueuedTranslationsForTab(tabId);
 		void browser.storage?.session?.remove(`${NONCE_KEY_PREFIX}${tabId}`).catch(() => {});
 	});
 
@@ -328,6 +400,11 @@ export default defineBackground(() => {
 			return checkForUpdates(Boolean(msg.force));
 		}
 
+		if (msg.type === 'clearTranslationQueue') {
+			dropQueuedTranslationsForTab(sender.tab?.id);
+			return Promise.resolve({ ok: true });
+		}
+
 		if (msg.type === 'translate') {
 			const { text, config } = msg;
 			if (typeof text !== 'string' || !text.trim() || !config) return Promise.resolve(null);
@@ -337,8 +414,13 @@ export default defineBackground(() => {
 			const cached = translationCache.get(cacheKey);
 			if (cached) return Promise.resolve(cached);
 
-			return (async () => {
-				await acquireTranslationSlot();
+			const inflight = inflightTranslations.get(cacheKey);
+			if (inflight) return inflight;
+
+			const tabId = sender.tab?.id;
+			const task = (async (): Promise<TranslateResponse | null> => {
+				const granted = await acquireTranslationSlot(tabId);
+				if (!granted) return null;
 				try {
 					const again = translationCache.get(cacheKey);
 					if (again) return again;
@@ -354,6 +436,14 @@ export default defineBackground(() => {
 					releaseTranslationSlot();
 				}
 			})();
+
+			inflightTranslations.set(cacheKey, task);
+			void task.finally(() => {
+				if (inflightTranslations.get(cacheKey) === task) {
+					inflightTranslations.delete(cacheKey);
+				}
+			});
+			return task;
 		}
 	});
 });

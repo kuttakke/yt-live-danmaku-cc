@@ -79,18 +79,18 @@ function formatErrorMessage(err: unknown): string {
 	return t('err.networkUnknown');
 }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-	if (!Number.isFinite(ms) || ms <= 0) return Promise.resolve();
+export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+	if (!Number.isFinite(ms) || ms <= 0 || signal?.aborted) return Promise.resolve();
 	return new Promise((resolve) => {
-		const timer = setTimeout(resolve, ms);
-		signal?.addEventListener(
-			'abort',
-			() => {
-				clearTimeout(timer);
-				resolve();
-			},
-			{ once: true },
-		);
+		const onAbort = () => {
+			clearTimeout(timer);
+			resolve();
+		};
+		const timer = setTimeout(() => {
+			signal?.removeEventListener('abort', onAbort);
+			resolve();
+		}, ms);
+		signal?.addEventListener('abort', onAbort, { once: true });
 	});
 }
 
@@ -134,7 +134,7 @@ export async function* fetchLiveChatStream(
 	try {
 		while (!signal.aborted && continuation) {
 			if (hasConnected && shouldPause?.()) {
-				await sleep(1000, signal);
+				await abortableSleep(1000, signal);
 				continue;
 			}
 			try {
@@ -181,7 +181,7 @@ export async function* fetchLiveChatStream(
 				if (nextCont) {
 					consecutiveRefreshes = 0;
 					continuation = nextCont;
-					await sleep(sleepMs, signal);
+					await abortableSleep(sleepMs, signal);
 					continue;
 				}
 
@@ -196,7 +196,7 @@ export async function* fetchLiveChatStream(
 						continuation = refreshed;
 						isInitialBurst = true;
 						emit('connected', 'status.recoveredLive');
-						await sleep(MIN_POLL_MS, signal);
+						await abortableSleep(MIN_POLL_MS, signal);
 						continue;
 					}
 				}
@@ -212,7 +212,7 @@ export async function* fetchLiveChatStream(
 				} else {
 					emit('retrying', 'status.retryingLive', { reason }, consecutiveErrors);
 				}
-				await sleep(Math.min(2000 * consecutiveErrors, MAX_BACKOFF_MS), signal);
+				await abortableSleep(Math.min(2000 * consecutiveErrors, MAX_BACKOFF_MS), signal);
 			}
 		}
 		if (!signal.aborted && !continuation) {
@@ -351,7 +351,7 @@ export async function* fetchReplayChatStream(
 
 				waitAbort = new AbortController();
 				const combined = AbortSignal.any([signal, waitAbort.signal]);
-				await sleep(waitMs, combined);
+				await abortableSleep(waitMs, combined);
 			} catch (err) {
 				if (signal.aborted) break;
 				clearTimeout(slowTimer);
@@ -362,7 +362,7 @@ export async function* fetchReplayChatStream(
 				} else {
 					emit('retrying', 'status.retryingReplay', { reason }, consecutiveErrors);
 				}
-				await sleep(Math.min(2000 * consecutiveErrors, MAX_BACKOFF_MS), signal);
+				await abortableSleep(Math.min(2000 * consecutiveErrors, MAX_BACKOFF_MS), signal);
 			}
 		}
 		if (!signal.aborted && !continuation) {

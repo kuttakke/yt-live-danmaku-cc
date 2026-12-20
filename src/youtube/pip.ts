@@ -37,6 +37,9 @@ export class PipController {
 	#pipAbort: AbortController | null = null;
 	#fitBtn: HTMLButtonElement | null = null;
 	#active = false;
+	#opening = false;
+	#restoreRafId = 0;
+	#restoreTimerId: ReturnType<typeof setTimeout> | null = null;
 	#onResize?: () => void;
 
 	get isSupported(): boolean {
@@ -73,15 +76,23 @@ export class PipController {
 			docPip.window.close();
 			return;
 		}
+		if (this.#opening) return;
+		this.#cancelPendingRestoreNotifications();
+		this.#opening = true;
 
-		const rect = player.getBoundingClientRect();
-		const initRatio = getVideoAspectRatio(player) ?? 16 / 9;
-		const initW = Math.max(480, Math.round(rect.width));
-		const initH = Math.max(270, Math.round(initW / initRatio));
-		const pipWin = await docPip.requestWindow({
-			width: initW,
-			height: initH,
-		});
+		let pipWin: Window;
+		try {
+			const rect = player.getBoundingClientRect();
+			const initRatio = getVideoAspectRatio(player) ?? 16 / 9;
+			const initW = Math.max(480, Math.round(rect.width));
+			const initH = Math.max(270, Math.round(initW / initRatio));
+			pipWin = await docPip.requestWindow({
+				width: initW,
+				height: initH,
+			});
+		} finally {
+			this.#opening = false;
+		}
 
 		this.#player = player;
 		this.#pipWin = pipWin;
@@ -264,7 +275,19 @@ export class PipController {
 		this.#onResize?.();
 	}
 
+	#cancelPendingRestoreNotifications(): void {
+		if (this.#restoreRafId) {
+			cancelAnimationFrame(this.#restoreRafId);
+			this.#restoreRafId = 0;
+		}
+		if (this.#restoreTimerId !== null) {
+			clearTimeout(this.#restoreTimerId);
+			this.#restoreTimerId = null;
+		}
+	}
+
 	#restore(): void {
+		this.#cancelPendingRestoreNotifications();
 		const onResize = this.#onResize;
 		this.#onResize = undefined;
 		this.#active = false;
@@ -284,7 +307,13 @@ export class PipController {
 			onResize?.();
 		};
 		notifyLayout();
-		requestAnimationFrame(() => notifyLayout());
-		setTimeout(() => notifyLayout(), 120);
+		this.#restoreRafId = requestAnimationFrame(() => {
+			this.#restoreRafId = 0;
+			notifyLayout();
+		});
+		this.#restoreTimerId = setTimeout(() => {
+			this.#restoreTimerId = null;
+			notifyLayout();
+		}, 120);
 	}
 }

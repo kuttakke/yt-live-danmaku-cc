@@ -120,4 +120,22 @@ describe('ReplayActionBuffer', () => {
 		const pending = buf.getPendingActions(22000);
 		expect(pending.map((a) => a.markChatItemAsDeletedAction?.targetItemId)).toEqual(['t21']);
 	});
+
+	it('deduplicates overlapping actions pushed repeatedly for the same timestamp', () => {
+		const buf = new ReplayActionBuffer();
+		const batch = [
+			{
+				replayChatItemAction: {
+					videoOffsetTimeMsec: '15000',
+					actions: [{ markChatItemAsDeletedAction: { targetItemId: 'dup-id' } }],
+				},
+			},
+		];
+		buf.pushActions(batch);
+		buf.pushActions(batch);
+		buf.pushActions(batch);
+		expect(buf.size).toBe(1);
+		expect(buf.actionCount).toBe(1);
+		expect(buf.getWindowActions(14000, 16000)).toHaveLength(1);
+	});
 });

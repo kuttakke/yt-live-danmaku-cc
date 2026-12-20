@@ -1052,21 +1052,32 @@ export function SettingsPanel({
 	const [checkingUpdate, setCheckingUpdate] = useState(false);
 	const backdropRef = useRef<HTMLDivElement>(null);
 	const contentRef = useRef<HTMLDivElement>(null);
+	const mountedRef = useRef(true);
 	const { appearance, motion, visibility, filter, translation, general } = config;
 	const locale = resolveLocale(general.language);
 	const tr = (key: I18nKey, params?: Record<string, string | number>) => t(key, params, locale);
 
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+		};
+	}, []);
+
 	const runUpdateCheck = async (force: boolean) => {
+		if (!mountedRef.current) return;
 		setCheckingUpdate(true);
 		try {
 			const res = (await browser.runtime.sendMessage({
 				type: 'checkUpdate',
 				force,
 			})) as UpdateCheckResult | undefined;
+			if (!mountedRef.current) return;
 			if (res && typeof res === 'object' && 'status' in res) {
 				setUpdateInfo(res);
 			}
 		} catch {
+			if (!mountedRef.current) return;
 			if (force) {
 				setUpdateInfo({
 					status: 'error',
@@ -1075,7 +1086,9 @@ export function SettingsPanel({
 				});
 			}
 		} finally {
-			setCheckingUpdate(false);
+			if (mountedRef.current) {
+				setCheckingUpdate(false);
+			}
 		}
 	};
 
