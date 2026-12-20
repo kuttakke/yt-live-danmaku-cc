@@ -1,9 +1,14 @@
 import type { DanmakuConfig } from '../types/config';
 import type { DanmakuMessage, MessageRun } from '../types/danmaku';
+import { LRUCache } from './lruCache';
 
 export const RECT_TOLERANCE = 0.01;
 const REF_STAGE_WIDTH = 1280;
 const REF_STAGE_HEIGHT = 720;
+const MEASURE_CACHE_CAPACITY = 1024;
+const MEASURE_CACHE_MAX_LEN = 120;
+
+let randomLaneOrder = new Int16Array(64);
 
 export interface MeasureTextContext {
 	font: string;
@@ -107,6 +112,137 @@ export function buildDisplayRuns(config: DanmakuConfig, msg: DanmakuMessage): Me
 	return runs;
 }
 
+export interface MeasuredMessage {
+	width: number;
+	height: number;
+	displayRuns: MessageRun[];
+	runWidths?: number[];
+	headerWidth?: number;
+}
+
+export class TextMeasurer {
+	#cache = new LRUCache<string, number>(MEASURE_CACHE_CAPACITY);
+	#lastCtx: MeasureTextContext | null = null;
+	#lastFont = '';
+
+	measureRun(
+		mctx: MeasureTextContext | null,
+		fontWeight: number,
+		fontSize: number,
+		fontFamily: string,
+		run: MessageRun,
+	): number {
+		if (run.kind === 'emoji') {
+			return fontSize * 1.1;
+		}
+		if (!mctx) {
+			return run.text.length * fontSize * 0.6;
+		}
+		const font = buildFont(fontWeight, fontSize, fontFamily, run.bold, run.italic);
+		const cacheable = run.text.length <= MEASURE_CACHE_MAX_LEN;
+		let key = '';
+		if (cacheable) {
+			key = `${font}\0${run.text}`;
+			const hit = this.#cache.get(key);
+			if (hit !== undefined) return hit;
+		}
+		if (this.#lastCtx !== mctx || this.#lastFont !== font) {
+			mctx.font = font;
+			this.#lastCtx = mctx;
+			this.#lastFont = font;
+		}
+		const width = mctx.measureText(run.text).width;
+		if (cacheable) {
+			this.#cache.set(key, width);
+		}
+		return width;
+	}
+
+	measureRuns(
+		mctx: MeasureTextContext | null,
+		config: DanmakuConfig,
+		runs: MessageRun[],
+		fontSize: number,
+		collectWidths = false,
+	): { width: number; runWidths?: number[] } {
+		const { fontWeight, fontFamily } = config.appearance;
+		let total = 0;
+		const runWidths = collectWidths ? new Array<number>(runs.length) : undefined;
+		for (let i = 0; i < runs.length; i++) {
+			const run = runs[i];
+			if (!run) continue;
+			const w = this.measureRun(mctx, fontWeight, fontSize, fontFamily, run);
+			if (runWidths) runWidths[i] = w;
+			total += w;
+		}
+		return { width: Math.ceil(total), runWidths };
+	}
+
+	measureMessage(
+		mctx: MeasureTextContext | null,
+		config: DanmakuConfig,
+		msg: DanmakuMessage,
+		textExtraPad = 0,
+		fontSizeOverride?: number,
+		collectRunWidths = false,
+	): MeasuredMessage {
+		const fontSize = fontSizeOverride ?? config.appearance.fontSize;
+		const { lineHeight } = config.appearance;
+		const rowH = fontSize * lineHeight;
+		if (msg.kind === 'text') {
+			const displayRuns = buildDisplayRuns(config, msg);
+			const measured = this.measureRuns(mctx, config, displayRuns, fontSize, collectRunWidths);
+			return {
+				width: Math.max(fontSize, measured.width + textExtraPad),
+				height: rowH,
+				displayRuns,
+				runWidths: measured.runWidths,
+			};
+		}
+
+		const headerFontSize = Math.round(fontSize * 0.78);
+		const bodyFontSize = Math.round(fontSize * 0.92);
+		const headerText = [msg.authorName, msg.badgeText].filter(Boolean).join('  ');
+		const headerMeasured = this.measureRuns(
+			mctx,
+			config,
+			[{ kind: 'text', text: headerText, bold: true }],
+			headerFontSize,
+			false,
+		);
+		const headerW = headerMeasured.width + 24;
+		let bodyW: number;
+		let runWidths: number[] | undefined;
+		if (msg.kind === 'paid_sticker') {
+			bodyW = fontSize * 2.4 + 24;
+		} else {
+			const bodyMeasured = this.measureRuns(mctx, config, msg.runs, bodyFontSize, collectRunWidths);
+			bodyW = bodyMeasured.width + 24;
+			runWidths = bodyMeasured.runWidths;
+		}
+		const hasBody = msg.kind === 'paid_sticker' || msg.runs.length > 0;
+		const headerH = Math.ceil(headerFontSize * 1.65);
+		const bodyH = !hasBody
+			? 0
+			: msg.kind === 'paid_sticker'
+				? Math.ceil(fontSize * 2.4 + 12)
+				: Math.ceil(bodyFontSize * 1.55);
+		return {
+			width: Math.max(140, headerW, bodyW),
+			height: headerH + bodyH,
+			displayRuns: msg.runs,
+			runWidths,
+			headerWidth: headerMeasured.width,
+		};
+	}
+
+	clear(): void {
+		this.#cache.clear();
+		this.#lastCtx = null;
+		this.#lastFont = '';
+	}
+}
+
 export function measureRunsWidth(
 	mctx: MeasureTextContext | null,
 	config: DanmakuConfig,
@@ -115,11 +251,16 @@ export function measureRunsWidth(
 ): number {
 	const { fontWeight, fontFamily } = config.appearance;
 	let total = 0;
+	let lastFont = '';
 	for (const run of runs) {
 		if (run.kind === 'emoji') {
 			total += fontSize * 1.1;
 		} else if (mctx) {
-			mctx.font = buildFont(fontWeight, fontSize, fontFamily, run.bold, run.italic);
+			const nextFont = buildFont(fontWeight, fontSize, fontFamily, run.bold, run.italic);
+			if (nextFont !== lastFont) {
+				mctx.font = nextFont;
+				lastFont = nextFont;
+			}
 			total += mctx.measureText(run.text).width;
 		} else {
 			total += run.text.length * fontSize * 0.6;
@@ -290,6 +431,7 @@ export function isPriorityMessage(msg: DanmakuMessage): boolean {
 
 export function pickLane<T extends LaneItem>(params: {
 	lanes: Set<T>[];
+	laneTails?: Array<T | undefined>;
 	config: DanmakuConfig;
 	stageWidth: number;
 	enginePaused: boolean;
@@ -306,6 +448,7 @@ export function pickLane<T extends LaneItem>(params: {
 }): LanePlacement | null {
 	const {
 		lanes,
+		laneTails,
 		config,
 		stageWidth,
 		enginePaused,
@@ -322,25 +465,46 @@ export function pickLane<T extends LaneItem>(params: {
 	} = params;
 	const { layoutMode, overlap, fromBottom, reverseX } = config.motion;
 
-	const makeCand = (line: number, offset = 0): LaneCandidate => {
-		const y = fromBottom
-			? usableHeight - (line + offset) * lineHeight - height
-			: (line + offset) * lineHeight;
-		const lineStart = Math.max(0, Math.floor(line + offset));
-		const lineEnd = Math.max(
-			lineStart + 1,
-			Math.ceil(line + offset + (height - RECT_TOLERANCE) / lineHeight),
-		);
-		return { y, height, width, speed, duration, lineStart, lineEnd, initialElapsedMs };
+	// Reuse a single mutable candidate object across lane probes to avoid hot-path allocations.
+	const cand: LaneCandidate = {
+		y: 0,
+		height,
+		width,
+		speed,
+		duration,
+		lineStart: 0,
+		lineEnd: 1,
+		initialElapsedMs,
 	};
 
-	const isOverflow = (cand: { y: number; height: number }) =>
+	const setCand = (line: number, offset = 0): void => {
+		const pos = line + offset;
+		cand.y = fromBottom ? usableHeight - pos * lineHeight - height : pos * lineHeight;
+		cand.lineStart = Math.max(0, Math.floor(pos));
+		cand.lineEnd = Math.max(
+			cand.lineStart + 1,
+			Math.ceil(pos + (height - RECT_TOLERANCE) / lineHeight),
+		);
+	};
+
+	const isOverflow = (): boolean =>
 		cand.y < -RECT_TOLERANCE || cand.y + cand.height > usableHeight + RECT_TOLERANCE;
 
-	const anyCollides = (cand: LaneCandidate): boolean => {
+	const anyCollides = (): boolean => {
 		const end = Math.min(lanes.length, cand.lineEnd);
 		for (let i = cand.lineStart; i < end; i++) {
-			for (const preceding of lanes[i] ?? []) {
+			const lane = lanes[i];
+			if (!lane || lane.size === 0) continue;
+			// Fast-reject via the most recently added item in this lane (~95% hit rate).
+			const tail = laneTails?.[i];
+			if (
+				tail &&
+				isCollidable(cand, tail, stageWidth, enginePaused, pauseStartedAt, now, reverseX)
+			) {
+				return true;
+			}
+			for (const preceding of lane) {
+				if (preceding === tail) continue;
 				if (
 					isCollidable(cand, preceding, stageWidth, enginePaused, pauseStartedAt, now, reverseX)
 				) {
@@ -351,27 +515,38 @@ export function pickLane<T extends LaneItem>(params: {
 		return false;
 	};
 
-	let chosen = makeCand(0);
+	setCand(0);
 	if (lanes.length === 0 || height >= usableHeight) {
 		return {
-			y: Math.max(0, chosen.y),
-			lineStart: chosen.lineStart,
-			lineEnd: chosen.lineEnd,
+			y: Math.max(0, cand.y),
+			lineStart: cand.lineStart,
+			lineEnd: cand.lineEnd,
 			opacity: 1,
 			zIndex: 0,
 		};
 	}
 
 	if (layoutMode === 'random') {
-		const remaining = Array.from(lanes.keys());
-		let fallback = chosen;
-		while (remaining.length > 0) {
-			const idx = (remaining.length * Math.random()) | 0;
-			const line = remaining.splice(idx, 1)[0] ?? 0;
-			const cand = makeCand(line);
-			if (isOverflow(cand)) continue;
-			fallback = cand;
-			if (!anyCollides(cand)) {
+		const n = lanes.length;
+		if (randomLaneOrder.length < n) {
+			randomLaneOrder = new Int16Array(Math.max(n, randomLaneOrder.length * 2));
+		}
+		for (let i = 0; i < n; i++) randomLaneOrder[i] = i;
+
+		let fallbackY = cand.y;
+		let fallbackStart = cand.lineStart;
+		let fallbackEnd = cand.lineEnd;
+
+		for (let i = n - 1; i >= 0; i--) {
+			const j = (Math.random() * (i + 1)) | 0;
+			const line = randomLaneOrder[j] ?? 0;
+			randomLaneOrder[j] = randomLaneOrder[i] ?? 0;
+			setCand(line);
+			if (isOverflow()) continue;
+			fallbackY = cand.y;
+			fallbackStart = cand.lineStart;
+			fallbackEnd = cand.lineEnd;
+			if (!anyCollides()) {
 				return {
 					y: cand.y,
 					lineStart: cand.lineStart,
@@ -385,9 +560,9 @@ export function pickLane<T extends LaneItem>(params: {
 			return null;
 		}
 		return {
-			y: fallback.y,
-			lineStart: fallback.lineStart,
-			lineEnd: fallback.lineEnd,
+			y: fallbackY,
+			lineStart: fallbackStart,
+			lineEnd: fallbackEnd,
 			opacity: 1,
 			zIndex: 0,
 		};
@@ -395,9 +570,9 @@ export function pickLane<T extends LaneItem>(params: {
 
 	let line = 0;
 	for (; line < lanes.length; line++) {
-		const cand = makeCand(line);
-		if (isOverflow(cand)) break;
-		if (!anyCollides(cand)) {
+		setCand(line);
+		if (isOverflow()) break;
+		if (!anyCollides()) {
 			return {
 				y: cand.y,
 				lineStart: cand.lineStart,
@@ -414,8 +589,11 @@ export function pickLane<T extends LaneItem>(params: {
 
 	const maxLine = Math.max(1, line);
 	let bestLine = 0;
+	let bestSize = lanes[0]?.size ?? 0;
 	for (let i = 1; i < maxLine; i++) {
-		if ((lanes[i]?.size ?? 0) < (lanes[bestLine]?.size ?? 0)) {
+		const sz = lanes[i]?.size ?? 0;
+		if (sz < bestSize) {
+			bestSize = sz;
 			bestLine = i;
 		}
 	}
@@ -423,26 +601,40 @@ export function pickLane<T extends LaneItem>(params: {
 	const effectiveOverlap = overlap === 'drop' ? 'fade' : overlap;
 	const dy = effectiveOverlap === 'stagger' || effectiveOverlap === 'fade-stagger' ? 0.5 : 0;
 	const fadeFactor = effectiveOverlap === 'fade' || effectiveOverlap === 'fade-stagger' ? 0.8 : 1;
-	chosen = makeCand(bestLine, dy);
-	if (isOverflow(chosen)) {
-		chosen = makeCand(bestLine, 0);
+	setCand(bestLine, dy);
+	if (isOverflow()) {
+		setCand(bestLine, 0);
 	}
 
-	const preceding = new Set<T>();
-	for (let i = chosen.lineStart; i < Math.min(lanes.length, chosen.lineEnd); i++) {
-		for (const other of lanes[i] ?? []) preceding.add(other);
-	}
+	const end = Math.min(lanes.length, cand.lineEnd);
 	let collCount = 0;
-	for (const other of preceding) {
-		if (isCollidable(chosen, other, stageWidth, enginePaused, pauseStartedAt, now, reverseX)) {
-			collCount++;
+	if (end - cand.lineStart <= 1) {
+		const singleLane = lanes[cand.lineStart];
+		if (singleLane) {
+			for (const other of singleLane) {
+				if (isCollidable(cand, other, stageWidth, enginePaused, pauseStartedAt, now, reverseX)) {
+					collCount++;
+				}
+			}
+		}
+	} else {
+		const preceding = new Set<T>();
+		for (let i = cand.lineStart; i < end; i++) {
+			const lane = lanes[i];
+			if (!lane) continue;
+			for (const other of lane) preceding.add(other);
+		}
+		for (const other of preceding) {
+			if (isCollidable(cand, other, stageWidth, enginePaused, pauseStartedAt, now, reverseX)) {
+				collCount++;
+			}
 		}
 	}
 	const depth = collCount || 1;
 	return {
-		y: chosen.y,
-		lineStart: chosen.lineStart,
-		lineEnd: chosen.lineEnd,
+		y: cand.y,
+		lineStart: cand.lineStart,
+		lineEnd: cand.lineEnd,
 		opacity: Math.max(0.45, fadeFactor ** depth),
 		zIndex: -depth,
 	};

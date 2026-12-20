@@ -300,11 +300,14 @@ describe('CssDanmakuEngine', () => {
 		});
 		engine.resize(1000, 500);
 
-		// Default strokeWidth=1 uses soft 4-way text-shadow without -webkit-text-stroke
+		// Default strokeWidth=1 uses soft 4-way text-shadow via stage CSS custom properties
+		// without setting redundant per-item inline stroke/font styles.
 		expect(engine.add(makeTextMsg('pool1', 'first'))).toBe(true);
 		const firstEl = container.children[0] as MockElement;
-		expect(firstEl.style.webkitTextStroke).toBe('');
-		expect(firstEl.style.textShadow).toContain('1px 0 1px #000000');
+		expect(firstEl.className).toContain('dm-r-normal');
+		expect(firstEl.style.webkitTextStroke).toBeUndefined();
+		expect(container.style['--dm-text-stroke']).toBe('0');
+		expect(container.style['--dm-text-shadow']).toContain('1px 0 1px #000000');
 
 		// Finish first item so its element returns to the pool
 		firstEl.lastAnimation?.onfinish?.();
@@ -315,15 +318,16 @@ describe('CssDanmakuEngine', () => {
 		const secondEl = container.children[1] as MockElement;
 		expect(secondEl).toBe(firstEl);
 
-		// Thicker stroke (> 1px) falls back to -webkit-text-stroke
+		// Thicker stroke (> 1px) falls back to -webkit-text-stroke via stage CSS variable
 		const thickCfg = structuredClone(cfg);
 		thickCfg.appearance.strokeWidth = 2;
 		thickCfg.appearance.strokeBlur = 0;
 		engine.updateConfig(thickCfg);
 		expect(engine.add(makeTextMsg('thick1', 'thick outline'))).toBe(true);
-		const thickEl = container.children[2] as MockElement;
-		expect(thickEl.style.webkitTextStroke).toBe('4px #000000');
-		expect(thickEl.style.textShadow).toBe('');
+		expect(container.style['--dm-text-stroke']).toBe('4px #000000');
+		expect(container.style['--dm-text-shadow']).toBe('none');
+		engine.destroy();
+		expect(engine.count).toBe(0);
 	});
 
 	it('adaptively scales font size and duration for mini PiP vs reference vs fullscreen', () => {
@@ -343,7 +347,7 @@ describe('CssDanmakuEngine', () => {
 		engine.resize(480, 270);
 		engine.add(makeTextMsg('s-pip', 'pip'));
 		const pipEl = container.children[0] as MockElement;
-		const pipFont = Number.parseInt(pipEl.style.fontSize ?? '0', 10);
+		const pipFont = Number.parseInt(container.style['--dm-font-size'] ?? '0', 10);
 		const pipDuration = Number(pipEl.lastAnimation?.options.duration ?? 0);
 		expect(pipFont).toBeLessThan(28);
 		expect(pipFont).toBeGreaterThanOrEqual(15);
@@ -356,7 +360,7 @@ describe('CssDanmakuEngine', () => {
 		engine.resize(1280, 720);
 		engine.add(makeTextMsg('s-ref', 'ref'));
 		const refEl = container.children[0] as MockElement;
-		expect(refEl.style.fontSize).toBe('28px');
+		expect(container.style['--dm-font-size']).toBe('28px');
 		expect(refEl.lastAnimation?.options.duration).toBe(11000);
 
 		// Fullscreen 1080p (1920x1080): larger font and slightly longer duration
@@ -365,7 +369,7 @@ describe('CssDanmakuEngine', () => {
 		engine.resize(1920, 1080);
 		engine.add(makeTextMsg('s-fs', 'fullscreen'));
 		const fsEl = container.children[0] as MockElement;
-		const fsFont = Number.parseInt(fsEl.style.fontSize ?? '0', 10);
+		const fsFont = Number.parseInt(container.style['--dm-font-size'] ?? '0', 10);
 		const fsDuration = Number(fsEl.lastAnimation?.options.duration ?? 0);
 		expect(fsFont).toBeGreaterThan(28);
 		expect(fsDuration).toBeGreaterThan(11000);
@@ -379,7 +383,7 @@ describe('CssDanmakuEngine', () => {
 		engine.resize(480, 270);
 		engine.add(makeTextMsg('s-off', 'fixed'));
 		const offEl = container.children[0] as MockElement;
-		expect(offEl.style.fontSize).toBe('28px');
+		expect(container.style['--dm-font-size']).toBe('28px');
 		expect(offEl.lastAnimation?.options.duration).toBe(11000);
 	});
 

@@ -41,4 +41,5 @@ export interface DanmakuEngine {
 	seekBy(deltaMs: number): void;
 	reattach?(): void;
 	clear(): void;
+	destroy?(): void;
 }

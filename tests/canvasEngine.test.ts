@@ -425,4 +425,58 @@ describe('CanvasDanmakuEngine', () => {
 		expect(engine.add({ ...makeTextMsg('you1', 'self'), role: 'you' })).toBe(true);
 		expect(engine.count).toBe(4);
 	});
+
+	it('disables shadowBlur before fillText, zeros surfaces on clear/destroy, and applies opacity via globalAlpha', () => {
+		const now = 1000;
+		const mainCanvas = makeMockCanvas();
+		const createdSurfaces: Array<ReturnType<typeof makeMockCanvas> & { shadowAtFill?: number }> =
+			[];
+		const surfaceFactory = (w: number, h: number) => {
+			const s = makeMockCanvas() as ReturnType<typeof makeMockCanvas> & { shadowAtFill?: number };
+			s.width = w;
+			s.height = h;
+			const ctx = s.getContext('2d') as unknown as {
+				shadowBlur: number;
+				fillText: (...args: unknown[]) => void;
+			};
+			const origFill = ctx.fillText.bind(ctx);
+			ctx.fillText = (...args: unknown[]) => {
+				s.shadowAtFill = ctx.shadowBlur;
+				origFill(...args);
+			};
+			createdSurfaces.push(s);
+			return s;
+		};
+
+		const cfg = structuredClone(DEFAULT_CONFIG);
+		cfg.appearance.opacity = 0.75;
+		cfg.appearance.strokeWidth = 1;
+		cfg.appearance.strokeBlur = 2;
+
+		const engine = new CanvasDanmakuEngine(cfg, {
+			canvas: mainCanvas,
+			surfaceFactory,
+			now: () => now,
+		});
+		engine.resize(1000, 500, 1);
+		engine.updateConfig(cfg);
+		expect(mainCanvas.style.opacity).toBe('');
+
+		expect(engine.add(makeTextMsg('s1', 'shadow test'))).toBe(true);
+		const itemSurface = createdSurfaces.at(-1);
+		// Stroke cast the blur; fillText must run with shadowBlur === 0 to avoid double Gaussian blur.
+		expect(itemSurface?.shadowAtFill).toBe(0);
+		expect(itemSurface?.width).toBeGreaterThan(0);
+
+		// Clear shrinks active item backing store to 0x0 immediately.
+		engine.clear();
+		expect(itemSurface?.width).toBe(0);
+		expect(itemSurface?.height).toBe(0);
+
+		// Destroy releases main canvas and measure surface backing stores.
+		engine.destroy();
+		expect(mainCanvas.width).toBe(0);
+		expect(mainCanvas.height).toBe(0);
+		expect(engine.add(makeTextMsg('after-destroy', 'ignored'))).toBe(false);
+	});
 });

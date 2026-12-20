@@ -7,10 +7,10 @@ import {
 	computeLaneCount,
 	hexToRgba,
 	isPriorityMessage,
-	measureMessage,
 	pickLane,
 	resolveEffectiveFontSize,
 	resolveItemDurationMs,
+	TextMeasurer,
 } from './engineCommon';
 import type {
 	AddDanmakuOptions,
@@ -70,6 +70,21 @@ function get2dContext(surface: DrawingSurface): DrawingContext2D | null {
 	return surface.getContext('2d') as DrawingContext2D | null;
 }
 
+function releaseSurface(surface: DrawingSurface | null): void {
+	if (!surface) return;
+	// Shrink backing store to 0x0 so Chromium/Skia releases GPU textures immediately.
+	try {
+		surface.width = 0;
+		surface.height = 0;
+	} catch {
+		// Ignore read-only mock surfaces in tests.
+	}
+}
+
+function mergeKey(msg: DanmakuMessage): string {
+	return `${msg.role}\0${msg.plainText}`;
+}
+
 function drawRoundedRect(
 	ctx: DrawingContext2D,
 	x: number,
@@ -101,10 +116,16 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 	#config: DanmakuConfig;
 	#measureSurface: DrawingSurface | null = null;
 	#measureCtx: DrawingContext2D | null = null;
+	#measurer = new TextMeasurer();
 
 	#items: ActiveDanmaku[] = [];
 	#itemsById = new Map<string, ActiveDanmaku>();
+	#mergeIndex = new Map<string, ActiveDanmaku>();
 	#lanes: Set<ActiveDanmaku>[] = [];
+	#laneTails: Array<ActiveDanmaku | undefined> = [];
+	#drawScratch: ActiveDanmaku[] = [];
+	#hasNegativeZ = false;
+	#zDirty = false;
 	#imageCache = new LRUCache<string, HTMLImageElement>(IMAGE_CACHE_CAPACITY);
 	#imagePending = new Map<string, Set<ActiveDanmaku>>();
 
@@ -117,6 +138,7 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 	#lastFrameNow: number | null = null;
 	#paused = false;
 	#pauseStartedAt = 0;
+	#destroyed = false;
 	#lastAddMs = 0;
 	#onAddSample: ((ms: number) => void) | null = null;
 
@@ -160,9 +182,14 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 
 	updateConfig(config: DanmakuConfig): void {
 		this.#config = config;
-		this.canvas.style.opacity = String(config.appearance.opacity);
+		// Keep element opacity at 1 and combine appearance.opacity into ctx.globalAlpha
+		// during renderFrame() so Chromium never allocates an extra alpha RenderSurface.
+		this.canvas.style.opacity = '';
 		this.#recomputeLanes();
 		this.#enforceLimit();
+		if (this.#paused && this.#items.length > 0) {
+			this.renderFrame(this.#pauseStartedAt);
+		}
 	}
 
 	resize(width: number, height: number, dpr = globalThis.devicePixelRatio || 1): void {
@@ -190,30 +217,28 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 
 	/**
 	 * Attempts to merge a duplicate plain-text message into an already-visible item
-	 * created within the last 1.5s, bumping its `×N` badge in place.
+	 * created within the last 1.5s, bumping its `×N` badge in place in O(1).
 	 */
 	tryMergeDuplicate(msg: DanmakuMessage): boolean {
 		if (msg.kind !== 'text' || !msg.plainText) return false;
-		const now = this.#now();
-		for (let i = this.#items.length - 1; i >= 0; i--) {
-			const existing = this.#items[i];
-			if (!existing) continue;
-			if (now - existing.createdAt > 1500) break;
-			if (
-				existing.message.kind === 'text' &&
-				existing.message.role === msg.role &&
-				existing.message.plainText === msg.plainText
-			) {
-				existing.message = {
-					...existing.message,
-					mergeCount: (existing.message.mergeCount ?? 1) + 1,
-				};
-				this.#updateItemDimensions(existing);
-				this.#rasterize(existing);
-				return true;
-			}
+		const key = mergeKey(msg);
+		const existing = this.#mergeIndex.get(key);
+		if (!existing) return false;
+		if (!this.#itemsById.has(existing.message.id)) {
+			this.#mergeIndex.delete(key);
+			return false;
 		}
-		return false;
+		const now = this.#now();
+		if (now - existing.createdAt > 1500) {
+			return false;
+		}
+		existing.message = {
+			...existing.message,
+			mergeCount: (existing.message.mergeCount ?? 1) + 1,
+		};
+		const measured = this.#updateItemDimensions(existing);
+		this.#rasterize(existing, measured.displayRuns, measured.runWidths);
+		return true;
 	}
 
 	/**
@@ -222,14 +247,21 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 	updateMessage(id: string, nextMessage: DanmakuMessage): boolean {
 		const item = this.#itemsById.get(id);
 		if (!item) return false;
+		if (item.message.kind === 'text' && item.message.plainText) {
+			const oldKey = mergeKey(item.message);
+			if (this.#mergeIndex.get(oldKey) === item) this.#mergeIndex.delete(oldKey);
+		}
 		item.message = nextMessage;
-		this.#updateItemDimensions(item);
-		this.#rasterize(item);
+		if (nextMessage.kind === 'text' && nextMessage.plainText) {
+			this.#mergeIndex.set(mergeKey(nextMessage), item);
+		}
+		const measured = this.#updateItemDimensions(item);
+		this.#rasterize(item, measured.displayRuns, measured.runWidths);
 		return true;
 	}
 
 	add(msg: DanmakuMessage, options?: AddDanmakuOptions): boolean {
-		if (!this.#config.general.enabled) return false;
+		if (this.#destroyed || !this.#config.general.enabled) return false;
 		if (!msg.id || this.#itemsById.has(msg.id)) return false;
 		if (this.#width <= 0 || this.#height <= 0) return false;
 		if (this.canvas.ownerDocument?.visibilityState === 'hidden') return false;
@@ -246,10 +278,17 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 		const padX = Math.ceil(appearance.strokeWidth + appearance.strokeBlur + 3);
 		const padY = Math.ceil(appearance.strokeWidth + appearance.strokeBlur + 3);
 
-		const dims = measureMessage(this.#getMeasureCtx(), this.#config, msg, 0, fontSize);
+		const measured = this.#measurer.measureMessage(
+			this.#getMeasureCtx(),
+			this.#config,
+			msg,
+			0,
+			fontSize,
+			true,
+		);
 		const maxW = this.#getMaxWidth();
-		const itemWidth = Math.min(dims.width, maxW);
-		const itemHeight = dims.height;
+		const itemWidth = Math.min(measured.width, maxW);
+		const itemHeight = measured.height;
 
 		const duration = resolveItemDurationMs(this.#config, this.#width, itemWidth);
 		if (initialElapsedMs >= duration) return false;
@@ -258,6 +297,7 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 
 		const placement = pickLane({
 			lanes: this.#lanes,
+			laneTails: this.#laneTails,
 			config: this.#config,
 			stageWidth: this.#width,
 			enginePaused: this.#paused,
@@ -295,12 +335,22 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 			pausedAt: 0,
 		};
 
-		this.#rasterize(item);
+		this.#rasterize(item, measured.displayRuns, measured.runWidths);
 		this.#items.push(item);
 		this.#itemsById.set(msg.id, item);
+		if (msg.kind === 'text' && msg.plainText) {
+			this.#mergeIndex.set(mergeKey(msg), item);
+		}
+		if (item.zIndex < 0) {
+			this.#hasNegativeZ = true;
+			this.#zDirty = true;
+		} else if (this.#hasNegativeZ) {
+			this.#zDirty = true;
+		}
 		const laneEnd = Math.min(this.#lanes.length, item.lineEnd);
 		for (let i = item.lineStart; i < laneEnd; i++) {
 			this.#lanes[i]?.add(item);
+			this.#laneTails[i] = item;
 		}
 		this.#enforceLimit();
 		if (this.#paused) {
@@ -323,9 +373,27 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 
 	deleteByAuthor(authorId: string): number {
 		if (!authorId) return 0;
-		const targets = this.#items.filter((i) => i.message.authorId === authorId);
-		for (const item of targets) this.#removeItem(item);
-		return targets.length;
+		let removed = 0;
+		let writeIdx = 0;
+		for (let i = 0; i < this.#items.length; i++) {
+			const item = this.#items[i];
+			if (!item) continue;
+			if (item.message.authorId === authorId) {
+				this.#unlinkItem(item);
+				removed++;
+				continue;
+			}
+			this.#items[writeIdx++] = item;
+		}
+		this.#items.length = writeIdx;
+		if (removed > 0) {
+			if (this.#hasNegativeZ) this.#zDirty = true;
+			if (writeIdx === 0) {
+				this.#stopLoop();
+				this.#ctx?.clearRect(0, 0, this.#width, this.#height);
+			}
+		}
+		return removed;
 	}
 
 	hitTest(localX: number, localY: number): ActiveDanmaku | null {
@@ -391,6 +459,7 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 		const now = this.#now();
 		const effectiveNow = this.#paused ? this.#pauseStartedAt : now;
 		let writeIdx = 0;
+		let removedAny = false;
 		for (let i = 0; i < this.#items.length; i++) {
 			const item = this.#items[i];
 			if (!item) continue;
@@ -398,12 +467,16 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 			const newElapsed = Math.max(0, itemNow - item.createdAt) + deltaMs;
 			if (newElapsed < 0 || newElapsed >= item.duration) {
 				this.#unlinkItem(item);
+				removedAny = true;
 				continue;
 			}
 			item.createdAt -= deltaMs;
 			this.#items[writeIdx++] = item;
 		}
 		this.#items.length = writeIdx;
+		if (removedAny && this.#hasNegativeZ) {
+			this.#zDirty = true;
+		}
 
 		if (writeIdx === 0) {
 			this.#stopLoop();
@@ -432,11 +505,38 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 	}
 
 	clear(): void {
+		for (let i = 0; i < this.#items.length; i++) {
+			const item = this.#items[i];
+			if (item) {
+				releaseSurface(item.bitmap);
+				item.bitmap = null;
+			}
+		}
 		this.#items.length = 0;
 		this.#itemsById.clear();
-		for (const lane of this.#lanes) lane.clear();
+		this.#mergeIndex.clear();
+		this.#imagePending.clear();
+		this.#drawScratch.length = 0;
+		this.#hasNegativeZ = false;
+		this.#zDirty = false;
+		for (let i = 0; i < this.#lanes.length; i++) {
+			this.#lanes[i]?.clear();
+			this.#laneTails[i] = undefined;
+		}
 		this.#stopLoop();
 		this.#ctx?.clearRect(0, 0, this.#width, this.#height);
+	}
+
+	destroy(): void {
+		this.#destroyed = true;
+		this.clear();
+		this.#imageCache.clear();
+		this.#measurer.clear();
+		releaseSurface(this.#measureSurface);
+		this.#measureSurface = null;
+		this.#measureCtx = null;
+		releaseSurface(this.canvas);
+		this.#onAddSample = null;
 	}
 
 	getItemX(item: ActiveDanmaku, now: number): number {
@@ -450,47 +550,67 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 		}
 
 		let writeIdx = 0;
-		let hasNegativeZ = false;
+		let anyNegativeZ = false;
+		let removedAny = false;
 		for (let i = 0; i < this.#items.length; i++) {
 			const item = this.#items[i];
 			if (!item) continue;
 			const effectiveNow = item.paused ? item.pausedAt : now;
 			if (!item.paused && effectiveNow - item.createdAt >= item.duration) {
 				this.#unlinkItem(item);
+				removedAny = true;
 				continue;
 			}
-			if (item.zIndex < 0) hasNegativeZ = true;
+			if (item.zIndex < 0) anyNegativeZ = true;
 			this.#items[writeIdx++] = item;
 		}
 		this.#items.length = writeIdx;
+		this.#hasNegativeZ = anyNegativeZ;
+		if (removedAny && anyNegativeZ) {
+			this.#zDirty = true;
+		}
 
 		if (!ctx || writeIdx === 0) return;
-		const drawList = hasNegativeZ
-			? [...this.#items].sort((a, b) => a.zIndex - b.zIndex)
-			: this.#items;
-		for (const item of drawList) {
-			if (!item.bitmap) continue;
+
+		let drawList: ActiveDanmaku[];
+		if (anyNegativeZ) {
+			if (this.#zDirty || this.#drawScratch.length !== writeIdx) {
+				this.#drawScratch.length = writeIdx;
+				for (let i = 0; i < writeIdx; i++) {
+					const item = this.#items[i];
+					if (item) this.#drawScratch[i] = item;
+				}
+				this.#drawScratch.sort((a, b) => a.zIndex - b.zIndex);
+				this.#zDirty = false;
+			}
+			drawList = this.#drawScratch;
+		} else {
+			if (this.#drawScratch.length > 0) this.#drawScratch.length = 0;
+			drawList = this.#items;
+		}
+
+		const baseOpacity = this.#config.appearance.opacity;
+		let currentAlpha = 1;
+		for (let i = 0; i < drawList.length; i++) {
+			const item = drawList[i];
+			if (!item?.bitmap) continue;
 			const x = this.getItemX(item, now);
 			if (x + item.width < -item.padX || x > this.#width + item.padX) continue;
-			if (item.opacity < 1) {
-				ctx.globalAlpha = item.opacity;
-				ctx.drawImage(
-					item.bitmap,
-					x - item.padX,
-					item.y - item.padY,
-					item.width + item.padX * 2,
-					item.height + item.padY * 2,
-				);
-				ctx.globalAlpha = 1;
-			} else {
-				ctx.drawImage(
-					item.bitmap,
-					x - item.padX,
-					item.y - item.padY,
-					item.width + item.padX * 2,
-					item.height + item.padY * 2,
-				);
+			const targetAlpha = baseOpacity * item.opacity;
+			if (targetAlpha !== currentAlpha) {
+				ctx.globalAlpha = targetAlpha;
+				currentAlpha = targetAlpha;
 			}
+			ctx.drawImage(
+				item.bitmap,
+				x - item.padX,
+				item.y - item.padY,
+				item.width + item.padX * 2,
+				item.height + item.padY * 2,
+			);
+		}
+		if (currentAlpha !== 1) {
+			ctx.globalAlpha = 1;
 		}
 	}
 
@@ -504,23 +624,27 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 		return Math.max(fontSize * 4, (this.#width * maxWidthPercent) / 100);
 	}
 
-	#updateItemDimensions(item: ActiveDanmaku): void {
-		const dims = measureMessage(
+	#updateItemDimensions(item: ActiveDanmaku) {
+		const measured = this.#measurer.measureMessage(
 			this.#getMeasureCtx(),
 			this.#config,
 			item.message,
 			0,
 			this.#getFontSize(),
+			true,
 		);
-		item.width = Math.min(dims.width, this.#getMaxWidth());
+		item.width = Math.min(measured.width, this.#getMaxWidth());
+		return measured;
 	}
 
 	#recomputeLanes(): void {
 		const computedCount = computeLaneCount(this.#config, this.#height, this.#getFontSize());
 		const prev = this.#lanes.length;
 		this.#lanes.length = computedCount;
+		this.#laneTails.length = computedCount;
 		for (let i = prev; i < computedCount; i++) {
 			this.#lanes[i] = new Set();
+			this.#laneTails[i] = undefined;
 		}
 	}
 
@@ -533,7 +657,7 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 	}
 
 	#ensureImageLoaded(src: string, item: ActiveDanmaku): void {
-		if (this.#imageCache.has(src)) return;
+		if (this.#destroyed || this.#imageCache.has(src)) return;
 		const waiters = this.#imagePending.get(src);
 		if (waiters) {
 			waiters.add(item);
@@ -545,8 +669,11 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 		const img = new Image();
 		img.crossOrigin = 'anonymous';
 		img.onload = () => {
+			img.onload = null;
+			img.onerror = null;
 			const pendingItems = this.#imagePending.get(src);
 			this.#imagePending.delete(src);
+			if (this.#destroyed) return;
 			this.#imageCache.set(src, img);
 			if (!pendingItems) return;
 			for (const target of pendingItems) {
@@ -559,6 +686,8 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 			}
 		};
 		img.onerror = () => {
+			img.onload = null;
+			img.onerror = null;
 			this.#imagePending.delete(src);
 		};
 		img.src = src;
@@ -573,50 +702,71 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 		color: string,
 		withStroke: boolean,
 		item: ActiveDanmaku,
+		runWidths?: number[],
 	): void {
 		const { fontWeight, fontFamily, strokeColor, strokeWidth, strokeBlur } =
 			this.#config.appearance;
 		ctx.textBaseline = 'middle';
 		ctx.lineJoin = 'round';
 		ctx.miterLimit = 2;
+		ctx.fillStyle = color;
+		if (withStroke && strokeWidth > 0) {
+			ctx.strokeStyle = strokeColor;
+			ctx.lineWidth = strokeWidth * 2;
+		}
+		const hasShadow = withStroke && strokeBlur > 0;
+		if (hasShadow) {
+			ctx.shadowColor = strokeColor;
+		}
 		let cursorX = startX;
+		let lastFont = '';
 
-		for (const run of runs) {
+		for (let i = 0; i < runs.length; i++) {
+			const run = runs[i];
+			if (!run) continue;
 			if (run.kind === 'emoji') {
 				const size = fontSize;
 				const cached = this.#imageCache.get(run.src);
 				if (cached?.complete && cached.naturalWidth > 0) {
+					ctx.shadowBlur = 0;
 					ctx.drawImage(cached, cursorX, centerY - size / 2, size, size);
 				} else {
 					this.#ensureImageLoaded(run.src, item);
 				}
-				cursorX += size * 1.1;
+				cursorX += runWidths?.[i] ?? size * 1.1;
 				continue;
 			}
-			ctx.font = buildFont(fontWeight, fontSize, fontFamily, run.bold, run.italic);
-			if (withStroke && strokeBlur > 0) {
-				ctx.shadowColor = strokeColor;
+			const nextFont = buildFont(fontWeight, fontSize, fontFamily, run.bold, run.italic);
+			if (nextFont !== lastFont) {
+				ctx.font = nextFont;
+				lastFont = nextFont;
+			}
+			if (withStroke && strokeWidth > 0) {
+				ctx.shadowBlur = hasShadow ? strokeBlur : 0;
+				ctx.strokeText(run.text, cursorX, centerY);
+				// Disable shadow before fillText so Skia does not run a second Gaussian blur pass.
+				if (hasShadow) ctx.shadowBlur = 0;
+			} else if (hasShadow) {
 				ctx.shadowBlur = strokeBlur;
 			} else {
 				ctx.shadowBlur = 0;
 			}
-			if (withStroke && strokeWidth > 0) {
-				ctx.strokeStyle = strokeColor;
-				ctx.lineWidth = strokeWidth * 2;
-				ctx.strokeText(run.text, cursorX, centerY);
-			}
-			ctx.fillStyle = color;
 			ctx.fillText(run.text, cursorX, centerY);
-			cursorX += ctx.measureText(run.text).width;
+			cursorX += runWidths?.[i] ?? ctx.measureText(run.text).width;
 		}
 	}
 
-	#rasterize(item: ActiveDanmaku): void {
+	#rasterize(item: ActiveDanmaku, precomputedRuns?: MessageRun[], runWidths?: number[]): void {
+		if (item.bitmap) {
+			releaseSurface(item.bitmap);
+			item.bitmap = null;
+		}
 		const w = Math.max(1, Math.ceil((item.width + item.padX * 2) * this.#dpr));
 		const h = Math.max(1, Math.ceil((item.height + item.padY * 2) * this.#dpr));
 		const surface = this.#surfaceFactory(w, h);
 		const ctx = get2dContext(surface);
 		if (!ctx) {
+			releaseSurface(surface);
 			item.bitmap = null;
 			return;
 		}
@@ -628,7 +778,7 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 
 		if (msg.kind === 'text') {
 			const color = visibility.colors[msg.role] || '#ffffff';
-			const runs = buildDisplayRuns(this.#config, msg);
+			const runs = precomputedRuns ?? buildDisplayRuns(this.#config, msg);
 			this.#drawRuns(
 				ctx,
 				runs,
@@ -638,6 +788,7 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 				color,
 				true,
 				item,
+				runWidths,
 			);
 			item.bitmap = surface;
 			return;
@@ -698,6 +849,7 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 				'#ffffff',
 				false,
 				item,
+				runWidths,
 			);
 		}
 
@@ -708,24 +860,35 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 	#pruneExpired(now: number): void {
 		if (this.#paused || this.#items.length === 0) return;
 		let writeIdx = 0;
+		let removedAny = false;
 		for (let i = 0; i < this.#items.length; i++) {
 			const item = this.#items[i];
 			if (!item) continue;
 			if (!item.paused && now - item.createdAt >= item.duration) {
 				this.#unlinkItem(item);
+				removedAny = true;
 				continue;
 			}
 			this.#items[writeIdx++] = item;
 		}
 		this.#items.length = writeIdx;
+		if (removedAny && this.#hasNegativeZ) {
+			this.#zDirty = true;
+		}
 	}
 
 	#unlinkItem(item: ActiveDanmaku): void {
 		this.#itemsById.delete(item.message.id);
+		if (item.message.kind === 'text' && item.message.plainText) {
+			const key = mergeKey(item.message);
+			if (this.#mergeIndex.get(key) === item) this.#mergeIndex.delete(key);
+		}
 		const end = Math.min(this.#lanes.length, item.lineEnd);
 		for (let i = item.lineStart; i < end; i++) {
 			this.#lanes[i]?.delete(item);
+			if (this.#laneTails[i] === item) this.#laneTails[i] = undefined;
 		}
+		releaseSurface(item.bitmap);
 		item.bitmap = null;
 	}
 
@@ -733,6 +896,7 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 		this.#unlinkItem(item);
 		const idx = this.#items.indexOf(item);
 		if (idx >= 0) this.#items.splice(idx, 1);
+		if (this.#hasNegativeZ) this.#zDirty = true;
 		if (this.#items.length === 0) {
 			this.#stopLoop();
 			this.#ctx?.clearRect(0, 0, this.#width, this.#height);
@@ -741,11 +905,14 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 
 	#enforceLimit(): void {
 		const limit = this.#config.motion.limit;
-		if (limit <= 0) return;
-		while (this.#items.length > limit) {
-			const oldest = this.#items.shift();
+		if (limit <= 0 || this.#items.length <= limit) return;
+		const excess = this.#items.length - limit;
+		const removed = this.#items.splice(0, excess);
+		for (let i = 0; i < removed.length; i++) {
+			const oldest = removed[i];
 			if (oldest) this.#unlinkItem(oldest);
 		}
+		if (this.#hasNegativeZ) this.#zDirty = true;
 	}
 
 	#getRafTarget(): Pick<Window, 'requestAnimationFrame' | 'cancelAnimationFrame'> | null {
@@ -791,15 +958,15 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 	}
 
 	#ensureLoop(): void {
-		if (this.#rafId || this.#paused || this.#items.length === 0) return;
+		if (this.#rafId || this.#paused || this.#destroyed || this.#items.length === 0) return;
 		const target = this.#getRafTarget();
 		if (!target) return;
 		this.#rafWindow = target;
 		const tick = (rafTs: number) => {
 			this.#rafId = 0;
-			if (this.#paused) return;
+			if (this.#paused || this.#destroyed) return;
 			this.renderFrame(this.#resolveFrameNow(rafTs));
-			if (this.#items.length > 0 && !this.#paused) {
+			if (this.#items.length > 0 && !this.#paused && !this.#destroyed) {
 				const nextTarget = this.#getRafTarget();
 				if (nextTarget) {
 					this.#rafWindow = nextTarget;
