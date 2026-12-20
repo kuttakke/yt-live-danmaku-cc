@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Redesigned the Settings panel, live previews, context menu, status toast, and Document PiP button with a unified cinema-dark theme tailored to YouTube's player chrome: switched to neutral charcoal surfaces, WCAG AA crimson accents, a 3-step type scale, underline navigation tabs, divider-based sections without nested card borders, a sticky status/actions footer, custom sliders/color swatches/role toggles, responsive narrow-viewport layouts, and full `prefers-reduced-motion` / keyboard focus support (with zero `backdrop-filter`).
+- Polished UI copy across all 5 locales: localized the SuperChat preview card header, shortened long fetch-mode dropdown options with inline hints, rendered bold text in the About changelog viewer, and standardized English labels to sentence case.
+
 ## [0.1.7] - 2026-12-17
 
 ### Added
