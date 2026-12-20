@@ -5,43 +5,30 @@ import type { DanmakuConfig } from '../types/config';
 export const SETTINGS_PREVIEW_STYLES = `
 .preview-sticky {
 	position: sticky;
-	top: -16px;
+	top: 0;
 	z-index: 2;
-	margin: -4px 0 2px;
-	padding-top: 4px;
-	background: linear-gradient(180deg, rgba(15, 23, 42, 0.98) 82%, rgba(15, 23, 42, 0));
+	margin: -18px 0 0;
+	padding: 16px 0 14px;
+	background: linear-gradient(180deg, var(--ytcd-bg-panel) 90%, rgba(18, 18, 20, 0));
 }
 .preview-box {
 	position: relative;
-	border-radius: 10px;
-	border: 1px solid rgba(148, 163, 184, 0.24);
+	border-radius: var(--ytcd-radius-md);
+	border: 1px solid var(--ytcd-border-strong);
 	overflow: hidden;
 	background:
-		radial-gradient(circle at 78% 28%, rgba(248, 250, 252, 0.26) 0%, rgba(148, 163, 184, 0.08) 38%, transparent 65%),
-		linear-gradient(135deg, #0b1120 0%, #1e293b 52%, #334155 100%);
-	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-}
-.preview-tag {
-	position: absolute;
-	top: 6px;
-	right: 8px;
-	font-size: 10px;
-	font-weight: 600;
-	letter-spacing: 0.4px;
-	color: rgba(226, 232, 240, 0.72);
-	background: rgba(2, 6, 23, 0.55);
-	padding: 2px 6px;
-	border-radius: 999px;
-	pointer-events: none;
+		radial-gradient(circle at 80% 24%, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.03) 40%, transparent 68%),
+		linear-gradient(135deg, #09090b 0%, #151519 52%, #232329 100%);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 .appearance-stage {
-	min-height: 118px;
-	max-height: 180px;
-	padding: 26px 14px 12px;
+	min-height: 112px;
+	max-height: 176px;
+	padding: 16px 16px 14px;
 	display: flex;
 	flex-direction: column;
 	justify-content: center;
-	gap: 8px;
+	gap: 10px;
 	overflow: hidden;
 }
 .appearance-lines {
@@ -58,49 +45,51 @@ export const SETTINGS_PREVIEW_STYLES = `
 	align-self: flex-start;
 	display: inline-flex;
 	flex-direction: column;
-	border-radius: 8px;
+	border-radius: var(--ytcd-radius-sm);
 	overflow: hidden;
 	color: #fff;
-	font-size: 12px;
-	min-width: 170px;
-	box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+	font-size: var(--ytcd-text-body);
+	min-width: 184px;
+	box-shadow: 0 4px 12px rgba(0, 0, 0, 0.34);
 }
 .appearance-card-hd {
 	padding: 3px 10px;
-	font-weight: 700;
-	font-size: 11px;
+	font-weight: 600;
+	font-size: var(--ytcd-text-sm);
+	font-variant-numeric: tabular-nums;
 }
 .appearance-card-bd {
 	padding: 4px 10px;
-	font-size: 12px;
+	font-size: var(--ytcd-text-body);
 }
 .motion-preview {
-	padding: 10px 12px;
+	padding: 12px 14px;
 	display: flex;
 	align-items: center;
-	gap: 14px;
+	gap: 16px;
 }
 .motion-svg {
-	width: 210px;
-	height: 118px;
+	width: 214px;
+	height: 120px;
 	flex-shrink: 0;
-	border-radius: 7px;
-	border: 1px solid rgba(148, 163, 184, 0.28);
-	background: #090e1a;
+	border-radius: var(--ytcd-radius-sm);
+	border: 1px solid var(--ytcd-border-strong);
+	background: var(--ytcd-bg-stage);
 	display: block;
 }
 .motion-legend {
 	display: flex;
 	flex-direction: column;
-	gap: 5px;
-	font-size: 11px;
-	color: #cbd5e1;
+	gap: 6px;
+	font-size: var(--ytcd-text-sm);
+	font-variant-numeric: tabular-nums;
+	color: var(--ytcd-text-secondary);
 	min-width: 0;
 }
 .motion-legend-item {
 	display: flex;
 	align-items: center;
-	gap: 6px;
+	gap: 7px;
 }
 .motion-dot {
 	width: 8px;
@@ -109,43 +98,61 @@ export const SETTINGS_PREVIEW_STYLES = `
 	flex-shrink: 0;
 }
 .tl-preview {
-	padding: 9px 12px;
-	border-radius: 8px;
-	background: rgba(2, 6, 23, 0.6);
-	border: 1px solid rgba(148, 163, 184, 0.16);
-	font-size: 13px;
-	color: #f8fafc;
+	padding: 10px 14px;
+	border-radius: var(--ytcd-radius-md);
+	background: var(--ytcd-bg-elevated);
+	border: 1px solid var(--ytcd-border-subtle);
+	font-size: var(--ytcd-text-body);
+	color: var(--ytcd-text-primary);
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	gap: 8px;
+	gap: 12px;
 }
 .tl-preview-label {
-	font-size: 11px;
-	color: #94a3b8;
+	font-size: var(--ytcd-text-sm);
+	color: var(--ytcd-text-muted);
 	flex-shrink: 0;
 }
 .tl-preview-text {
 	font-weight: 600;
-	text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+	text-shadow: 0 1px 3px rgba(0, 0, 0, 0.72);
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 @keyframes ytcd-preview-slide-ltr {
 	from { transform: translateX(-64px); }
-	to { transform: translateX(220px); }
+	to { transform: translateX(224px); }
 }
 @keyframes ytcd-preview-slide-rtl {
-	from { transform: translateX(220px); }
+	from { transform: translateX(224px); }
 	to { transform: translateX(-64px); }
+}
+@media (prefers-reduced-motion: reduce) {
+	.motion-speed-bar {
+		animation: none !important;
+		transform: translateX(48px);
+	}
+}
+@media (max-width: 520px) {
+	.motion-preview {
+		flex-direction: column;
+		align-items: stretch;
+		gap: 12px;
+	}
+	.motion-svg {
+		width: 100%;
+		height: auto;
+		aspect-ratio: 214 / 120;
+	}
 }
 `;
 
 function hexToRgba(hex: string, alpha: number): string {
 	const clean = hex.replace('#', '');
 	const num = Number.parseInt(clean, 16);
-	if (Number.isNaN(num)) return `rgba(30, 41, 59, ${alpha})`;
+	if (Number.isNaN(num)) return `rgba(26, 26, 30, ${alpha})`;
 	const r = (num >> 16) & 255;
 	const g = (num >> 8) & 255;
 	const b = num & 255;
@@ -172,8 +179,7 @@ export function AppearancePreview({ config }: { config: DanmakuConfig }) {
 
 	return (
 		<div class="preview-sticky">
-			<div class="preview-box">
-				<span class="preview-tag">{t('preview.appearanceTag', undefined, locale)}</span>
+			<section class="preview-box" aria-label={t('preview.appearanceTag', undefined, locale)}>
 				<div class="appearance-stage" style={{ opacity: String(appearance.opacity) }}>
 					<div class="appearance-lines">
 						<div class="appearance-line" style={lineStyle(visibility.colors.normal)}>
@@ -188,7 +194,7 @@ export function AppearancePreview({ config }: { config: DanmakuConfig }) {
 							class="appearance-card-hd"
 							style={{ background: hexToRgba('#1565c0', appearance.cardBgOpacity) }}
 						>
-							Supporter &nbsp; ¥100
+							{t('preview.sampleCardHeader', undefined, locale)}
 						</div>
 						<div
 							class="appearance-card-bd"
@@ -198,7 +204,7 @@ export function AppearancePreview({ config }: { config: DanmakuConfig }) {
 						</div>
 					</div>
 				</div>
-			</div>
+			</section>
 		</div>
 	);
 }
@@ -206,8 +212,8 @@ export function AppearancePreview({ config }: { config: DanmakuConfig }) {
 export function MotionLayoutPreview({ config }: { config: DanmakuConfig }) {
 	const { motion } = config;
 	const locale = resolveLocale(config.general.language);
-	const W = 210;
-	const H = 118;
+	const W = 214;
+	const H = 120;
 	const areaH = Math.max(
 		24,
 		Math.round((H * Math.max(25, Math.min(100, motion.areaPercent))) / 100),
@@ -224,23 +230,23 @@ export function MotionLayoutPreview({ config }: { config: DanmakuConfig }) {
 		return Math.max(2, Math.min(H - barH - 2, raw));
 	};
 
-	// Sample bars to illustrate dense vs random lane distribution
+	// Harmonized neutral cinema bars to illustrate dense vs random lane distribution
 	const sampleBars =
 		motion.layoutMode === 'dense'
 			? [
-					{ lane: 0, x: 18, w: 68, color: '#38bdf8' },
-					{ lane: 0, x: 112, w: 56, color: '#38bdf8' },
-					{ lane: 1, x: 46, w: 80, color: '#60a5fa' },
-					{ lane: 2, x: 24, w: 62, color: '#818cf8' },
+					{ lane: 0, x: 18, w: 68, color: '#a1a1aa' },
+					{ lane: 0, x: 112, w: 56, color: '#a1a1aa' },
+					{ lane: 1, x: 46, w: 80, color: '#8b8b96' },
+					{ lane: 2, x: 24, w: 62, color: '#71717a' },
 				]
 			: [
-					{ lane: 0, x: 96, w: 64, color: '#38bdf8' },
-					{ lane: 2, x: 22, w: 72, color: '#60a5fa' },
-					{ lane: 4, x: 74, w: 68, color: '#818cf8' },
-					{ lane: 1, x: 132, w: 54, color: '#38bdf8' },
+					{ lane: 0, x: 96, w: 64, color: '#a1a1aa' },
+					{ lane: 2, x: 22, w: 72, color: '#8b8b96' },
+					{ lane: 4, x: 74, w: 68, color: '#71717a' },
+					{ lane: 1, x: 134, w: 54, color: '#a1a1aa' },
 				];
 
-	// Overlap illustration bar on lane 1
+	// Overlap illustration bar
 	const overlapDy = motion.overlap === 'stagger' || motion.overlap === 'fade-stagger' ? 0.5 : 0;
 	const overlapOpacity =
 		motion.overlap === 'fade' || motion.overlap === 'fade-stagger' ? 0.5 : 0.92;
@@ -274,7 +280,7 @@ export function MotionLayoutPreview({ config }: { config: DanmakuConfig }) {
 					aria-label={t('preview.motionAria', undefined, locale)}
 				>
 					{/* Active display area */}
-					<rect x="0" y={areaY} width={W} height={areaH} fill="rgba(239, 68, 68, 0.11)" />
+					<rect x="0" y={areaY} width={W} height={areaH} fill="rgba(217, 38, 38, 0.12)" />
 					{/* Boundary line */}
 					{motion.areaPercent < 100 && (
 						<line
@@ -282,7 +288,7 @@ export function MotionLayoutPreview({ config }: { config: DanmakuConfig }) {
 							y1={motion.fromBottom ? areaY : areaH}
 							x2={W}
 							y2={motion.fromBottom ? areaY : areaH}
-							stroke="rgba(248, 113, 113, 0.7)"
+							stroke="rgba(255, 143, 143, 0.65)"
 							stroke-width="1"
 							stroke-dasharray="4 3"
 						/>
@@ -297,22 +303,22 @@ export function MotionLayoutPreview({ config }: { config: DanmakuConfig }) {
 								y1={ly}
 								x2={W - 4}
 								y2={ly}
-								stroke="rgba(148, 163, 184, 0.14)"
+								stroke="rgba(255, 255, 255, 0.08)"
 								stroke-width="1"
 							/>
 						);
 					})}
 
 					{/* Live speed bar */}
-					<g style={{ animation: slideAnim }}>
+					<g class="motion-speed-bar" style={{ animation: slideAnim }}>
 						<rect
 							x="0"
 							y={laneY(0)}
 							width="52"
 							height={barH}
 							rx="3"
-							fill="#facc15"
-							opacity="0.92"
+							fill="#f4f4f6"
+							opacity="0.95"
 						/>
 					</g>
 
@@ -326,21 +332,21 @@ export function MotionLayoutPreview({ config }: { config: DanmakuConfig }) {
 							height={barH}
 							rx="3"
 							fill={b.color}
-							opacity="0.88"
+							opacity="0.86"
 						/>
 					))}
 
 					{/* Overlap strategy sample bar */}
 					{motion.overlap === 'drop' ? (
-						<g opacity="0.72">
+						<g opacity="0.82">
 							<rect
 								x={overlapX}
 								y={laneY(overlapLane, 0)}
 								width="64"
 								height={barH}
 								rx="3"
-								fill="rgba(251, 113, 133, 0.14)"
-								stroke="#fb7185"
+								fill="rgba(248, 113, 113, 0.14)"
+								stroke="#f87171"
 								stroke-width="1"
 								stroke-dasharray="3 2"
 							/>
@@ -349,9 +355,9 @@ export function MotionLayoutPreview({ config }: { config: DanmakuConfig }) {
 								y1={laneY(overlapLane, 0) + barH / 2}
 								x2={overlapX + 60}
 								y2={laneY(overlapLane, 0) + barH / 2}
-								stroke="#fb7185"
+								stroke="#f87171"
 								stroke-width="1"
-								opacity="0.85"
+								opacity="0.9"
 							/>
 						</g>
 					) : (
@@ -361,9 +367,9 @@ export function MotionLayoutPreview({ config }: { config: DanmakuConfig }) {
 							width="64"
 							height={barH}
 							rx="3"
-							fill="#fb7185"
+							fill="#f87171"
 							opacity={overlapOpacity}
-							stroke="rgba(255,255,255,0.45)"
+							stroke="rgba(255, 255, 255, 0.42)"
 							stroke-width="0.8"
 						/>
 					)}
@@ -373,8 +379,8 @@ export function MotionLayoutPreview({ config }: { config: DanmakuConfig }) {
 						x={W - 8}
 						y={H - 6}
 						text-anchor="end"
-						fill="rgba(226, 232, 240, 0.65)"
-						font-size="9"
+						fill="rgba(244, 244, 246, 0.72)"
+						font-size="10.5"
 						font-family="system-ui, sans-serif"
 					>
 						{motion.reverseX
@@ -385,7 +391,7 @@ export function MotionLayoutPreview({ config }: { config: DanmakuConfig }) {
 
 				<div class="motion-legend">
 					<div class="motion-legend-item">
-						<span class="motion-dot" style={{ background: 'rgba(239,68,68,0.55)' }} />
+						<span class="motion-dot" style={{ background: 'rgba(217, 38, 38, 0.7)' }} />
 						<span>
 							{t(
 								'preview.legendArea',
@@ -400,7 +406,7 @@ export function MotionLayoutPreview({ config }: { config: DanmakuConfig }) {
 						</span>
 					</div>
 					<div class="motion-legend-item">
-						<span class="motion-dot" style={{ background: '#38bdf8' }} />
+						<span class="motion-dot" style={{ background: '#a1a1aa' }} />
 						<span>
 							{t(
 								'preview.legendLane',
@@ -415,13 +421,13 @@ export function MotionLayoutPreview({ config }: { config: DanmakuConfig }) {
 						</span>
 					</div>
 					<div class="motion-legend-item">
-						<span class="motion-dot" style={{ background: '#fb7185' }} />
+						<span class="motion-dot" style={{ background: '#f87171' }} />
 						<span>
 							{t('preview.legendOverlap', { strategy: overlapLabelMap[motion.overlap] }, locale)}
 						</span>
 					</div>
 					<div class="motion-legend-item">
-						<span class="motion-dot" style={{ background: '#facc15' }} />
+						<span class="motion-dot" style={{ background: '#f4f4f6' }} />
 						<span>
 							{t(
 								'preview.legendSpeed',

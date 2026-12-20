@@ -105,26 +105,34 @@ export class PipController {
 				z-index: 2147483641;
 				display: none;
 				align-items: center;
-				gap: 5px;
-				padding: 5px 10px;
-				border-radius: 999px;
-				border: 1px solid rgba(255, 255, 255, 0.22);
-				background: rgba(15, 23, 42, 0.82);
-				color: #f8fafc;
-				font: 500 12px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+				gap: 6px;
+				padding: 6px 11px;
+				border-radius: 6px;
+				border: 1px solid rgba(255, 255, 255, 0.16);
+				background: rgba(18, 18, 20, 0.92);
+				color: #f4f4f6;
+				font: 500 12px/1.2 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 				cursor: pointer;
 				opacity: 0;
 				pointer-events: none;
-				transition: opacity 0.15s ease, background 0.15s ease;
+				transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1), background 150ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
 			}
 			body:hover #yt-cd-pip-fit,
 			#yt-cd-pip-fit:focus-visible {
-				opacity: 0.82;
+				opacity: 0.9;
 				pointer-events: auto;
 			}
 			#yt-cd-pip-fit:hover {
 				opacity: 1;
-				background: rgba(30, 41, 59, 0.95);
+				background: #222227;
+				border-color: rgba(255, 255, 255, 0.28);
+			}
+			#yt-cd-pip-fit:focus-visible {
+				outline: 2px solid #d92626;
+				outline-offset: 2px;
+			}
+			@media (prefers-reduced-motion: reduce) {
+				#yt-cd-pip-fit { transition: none; }
 			}
 		`;
 		pipWin.document.head.append(style);

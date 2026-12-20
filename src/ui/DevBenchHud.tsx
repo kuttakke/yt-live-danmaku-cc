@@ -10,7 +10,7 @@ interface DevBenchHudProps {
 const SAMPLE_TEXTS = [
 	'草草草草草',
 	'wwwwwwwwww',
-	'6666666666',
+	'太强了太强了',
 	'来了来了！这个操作太秀了',
 	"Let's goooooo!!",
 	'すごすぎる！！',
@@ -28,31 +28,33 @@ export const DEV_HUD_STYLES = `
 	top: 10px;
 	right: 10px;
 	z-index: 2147483640;
-	background: rgba(15, 23, 42, 0.88);
-	border: 1px solid rgba(148, 163, 184, 0.3);
-	border-radius: 10px;
+	background: var(--ytcd-bg-panel);
+	border: 1px solid var(--ytcd-border-strong);
+	border-radius: var(--ytcd-radius-md);
 	padding: 8px 10px;
 	min-width: 230px;
-	font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-	color: #f1f5f9;
+	font: var(--ytcd-text-sm)/1.4 var(--ytcd-font-mono);
+	color: var(--ytcd-text-primary);
 }
 .hud-bar { display: flex; justify-content: space-between; align-items: center; cursor: pointer; user-select: none; }
-.hud-title { font-weight: 700; color: #38bdf8; }
+.hud-title { font-weight: 700; color: var(--ytcd-accent-text); }
 .hud-body { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
 .hud-row { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
 .hud-btn {
 	font: inherit;
-	font-size: 11px;
+	font-size: var(--ytcd-text-sm);
 	padding: 2px 6px;
 	border-radius: 4px;
-	border: 1px solid rgba(148, 163, 184, 0.35);
-	background: rgba(30, 41, 59, 0.9);
-	color: #e2e8f0;
+	border: 1px solid var(--ytcd-border-strong);
+	background: var(--ytcd-bg-control);
+	color: var(--ytcd-text-secondary);
 	cursor: pointer;
+	transition: background var(--ytcd-dur-fast) var(--ytcd-ease), color var(--ytcd-dur-fast) var(--ytcd-ease);
 }
-.hud-btn.active { background: #0284c7; border-color: #38bdf8; color: #fff; font-weight: 700; }
+.hud-btn:hover { background: var(--ytcd-bg-control-hover); color: var(--ytcd-text-primary); }
+.hud-btn.active { background: var(--ytcd-accent); border-color: var(--ytcd-accent); color: #fff; font-weight: 600; }
 .hud-grid { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font-variant-numeric: tabular-nums; }
-.hud-k { color: #94a3b8; }
+.hud-k { color: var(--ytcd-text-muted); }
 .hud-v { text-align: right; }
 `;
 

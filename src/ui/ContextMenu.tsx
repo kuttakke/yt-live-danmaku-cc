@@ -22,24 +22,26 @@ export const CONTEXT_MENU_STYLES = `
 .ctx-menu {
 	position: fixed;
 	z-index: 2147483646;
-	min-width: 170px;
-	background: rgba(15, 23, 42, 0.96);
-	border: 1px solid rgba(148, 163, 184, 0.28);
-	border-radius: 10px;
+	min-width: 184px;
+	max-width: 248px;
+	background: var(--ytcd-bg-panel);
+	border: 1px solid var(--ytcd-border-strong);
+	border-radius: var(--ytcd-radius-md);
 	padding: 6px;
-	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+	box-shadow: 0 16px 40px rgba(0, 0, 0, 0.62);
 	display: flex;
 	flex-direction: column;
 	gap: 2px;
-	font-size: 12px;
-	color: #f1f5f9;
+	font-size: var(--ytcd-text-body);
+	color: var(--ytcd-text-primary);
+	animation: ytcd-pop-in var(--ytcd-dur-fast) var(--ytcd-ease) both;
 }
 .ctx-header {
-	padding: 4px 8px 6px;
-	color: #94a3b8;
-	border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+	padding: 5px 8px 7px;
+	font-size: var(--ytcd-text-sm);
+	color: var(--ytcd-text-muted);
+	border-bottom: 1px solid var(--ytcd-border-subtle);
 	margin-bottom: 4px;
-	max-width: 220px;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -47,14 +49,27 @@ export const CONTEXT_MENU_STYLES = `
 .ctx-btn {
 	border: none;
 	background: transparent;
-	color: #e2e8f0;
+	color: var(--ytcd-text-secondary);
+	font-family: inherit;
+	font-size: var(--ytcd-text-body);
 	text-align: left;
-	padding: 6px 8px;
-	border-radius: 6px;
+	padding: 7px 9px;
+	border-radius: var(--ytcd-radius-sm);
 	cursor: pointer;
-	font-size: 12px;
+	transition: background var(--ytcd-dur-fast) var(--ytcd-ease), color var(--ytcd-dur-fast) var(--ytcd-ease);
 }
-.ctx-btn:hover { background: rgba(239, 68, 68, 0.22); color: #fff; }
+.ctx-btn:hover {
+	background: var(--ytcd-bg-control);
+	color: var(--ytcd-text-primary);
+}
+.ctx-btn.danger:hover {
+	background: var(--ytcd-accent-soft);
+	color: #ffffff;
+}
+.ctx-btn:focus-visible {
+	outline: 2px solid var(--ytcd-accent);
+	outline-offset: -1px;
+}
 `;
 
 export function ContextMenu({
@@ -70,14 +85,15 @@ export function ContextMenu({
 	const { authorName, authorId, plainText } = item.message;
 	const vw = viewportWidth ?? window.innerWidth;
 	const vh = viewportHeight ?? window.innerHeight;
-	const maxX = Math.max(8, vw - 236);
-	const maxY = Math.max(8, vh - 168);
+	const maxX = Math.max(8, vw - 256);
+	const maxY = Math.max(8, vh - 176);
 	const left = Math.min(Math.max(8, x), maxX);
 	const top = Math.min(Math.max(8, y), maxY);
 
 	return (
 		<div
 			class="ctx-menu"
+			role="menu"
 			style={{ left: `${left}px`, top: `${top}px` }}
 			onClick={(e) => e.stopPropagation()}
 			onPointerDown={(e) => e.stopPropagation()}
@@ -86,11 +102,15 @@ export function ContextMenu({
 				e.stopPropagation();
 			}}
 		>
-			<div class="ctx-header">
+			<div
+				class="ctx-header"
+				title={`${authorName || t('ctx.fallbackAuthor', undefined, locale)}: ${plainText}`}
+			>
 				{authorName || t('ctx.fallbackAuthor', undefined, locale)}: {plainText}
 			</div>
 			<button
 				type="button"
+				role="menuitem"
 				class="ctx-btn"
 				onClick={() => {
 					onResume(item);
@@ -102,7 +122,8 @@ export function ContextMenu({
 			{plainText && (
 				<button
 					type="button"
-					class="ctx-btn"
+					role="menuitem"
+					class="ctx-btn danger"
 					onClick={() => {
 						onMuteText(plainText);
 						onClose();
@@ -114,7 +135,8 @@ export function ContextMenu({
 			{authorId && (
 				<button
 					type="button"
-					class="ctx-btn"
+					role="menuitem"
+					class="ctx-btn danger"
 					onClick={() => {
 						onMuteAuthor(authorId);
 						onClose();

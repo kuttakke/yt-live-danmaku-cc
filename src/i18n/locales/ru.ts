@@ -28,6 +28,7 @@ export const ru: I18nMessages = {
 	'preview.appearanceTag': 'Предпросмотр',
 	'preview.sampleNormal': 'Привет! Предпросмотр бегущего чата',
 	'preview.sampleMember': 'Пример высоты строки и обводки Nice play!!',
+	'preview.sampleCardHeader': 'Зритель · $10',
 	'preview.sampleCard': 'Прозрачность карточки SuperChat',
 
 	'motion.speedSection': 'Скорость',
@@ -41,7 +42,8 @@ export const ru: I18nMessages = {
 		'Автоматически подстраивает размер шрифта и скорость для PiP, обычного и полноэкранного режима',
 	'motion.layoutSection': 'Дорожки и плотность',
 	'motion.areaPercent': 'Высота области показа',
-	'motion.limit': 'Макс. на экране (0 = без лимита)',
+	'motion.limit': 'Макс. на экране',
+	'motion.limitHint': 'Укажите 0 для снятия ограничения',
 	'motion.unlimited': 'Без лимита',
 	'motion.layoutMode': 'Распределение дорожек',
 	'motion.layoutDense': 'По порядку (без наложения)',
@@ -131,8 +133,10 @@ export const ru: I18nMessages = {
 	'general.pauseOnRightClickHint': 'Поставить комментарий на паузу или скрыть автора',
 	'general.fetchModeLive': 'Режим получения прямого эфира',
 	'general.fetchModeReplay': 'Режим получения записи чата',
-	'general.fetchAuto': 'Умный гибрид (синхр. при открытом чате, прямой при скрытом/полном экране)',
-	'general.fetchIndependentLive': 'Прямой запрос (работает при скрытом чате)',
+	'general.fetchModeHint':
+		'Умный гибрид синхронизируется с открытым чатом и переключается на прямой запрос при скрытии или полном экране',
+	'general.fetchAuto': 'Умный гибрид',
+	'general.fetchIndependentLive': 'Прямой запрос',
 	'general.fetchIndependent': 'Прямой запрос',
 	'general.fetchDependent': 'Из встроенного окна чата',
 	'general.timeShiftSec': 'Сдвиг времени записи (сек)',
@@ -157,7 +161,7 @@ export const ru: I18nMessages = {
 	'about.downloadUpdate': 'Скачать',
 	'about.updateFailed': 'Не удалось проверить обновления',
 	'about.updateHint':
-		'Распакуйте поверх папки расширения и обновите его в браузере — настройки сохранятся',
+		'Распакуйте поверх папки расширения и обновите его в браузере: настройки сохранятся',
 
 	'ctx.fallbackAuthor': 'Чат',
 	'ctx.resume': 'Продолжить движение',
@@ -192,7 +196,7 @@ export const ru: I18nMessages = {
 	'status.fetchingInfoSlow': 'Данные чата загружаются медленно, проверьте сеть...',
 	'status.fetchInfoFailed': 'Не удалось получить данные чата ({reason})',
 	'status.waitingNativeChat': 'Ожидание подключения окна чата...',
-	'status.dependentHint': 'Режим окна чата — раскройте панель чата справа',
+	'status.dependentHint': 'Режим окна чата: раскройте панель чата справа',
 	'status.connectedNativeChat': 'Подключено к окну чата',
 	'status.connectingLive': 'Подключение к чату эфира...',
 	'status.slowLive': 'Медленное подключение к чату, проверьте сеть...',
