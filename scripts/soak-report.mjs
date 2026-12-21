@@ -182,24 +182,71 @@ function analyzeRun(records, events, meta, warmupMinOverride) {
 	const domBaselineMode =
 		steadyPostGcClean.length >= 2 ? 'postGc' : steadyRegular.length >= 2 ? 'regular' : 'allSamples';
 
-	// Taking the first V8 heap snapshot commits ~100-150 MB of native C++ serialization buffers in
-	// PartitionAlloc. When snapshots are enabled, measure OS memory steady-state from the first
-	// post-snapshot Post-GC baseline onward so that one-time snapshot step does not skew the slope.
+	// Taking V8 heap snapshots temporarily spikes OS Renderer private memory by +150-220 MB
+	// (and stalls GPU video decode briefly) right at `afterSnapshot: true` samples, then
+	// PartitionAlloc reclaims most of it by the next regular Post-GC cycle. Prefer clean
+	// non-snapshot Post-GC samples after the first snapshot so snapshot spikes never skew trends.
 	const firstSnapIdx = effectiveSteady.findIndex((r) => r.afterSnapshot);
+	const osPostGcAfterSnapClean =
+		firstSnapIdx >= 0
+			? effectiveSteady.slice(firstSnapIdx).filter((r) => r.postGc && !r.afterSnapshot)
+			: [];
 	const osPostGcAfterSnap =
 		firstSnapIdx >= 0 ? effectiveSteady.slice(firstSnapIdx).filter((r) => r.postGc) : [];
 	const osBaselineSource =
-		osPostGcAfterSnap.length >= 2
-			? osPostGcAfterSnap
-			: steadyPostGc.length >= 2
-				? steadyPostGc
-				: effectiveSteady;
+		osPostGcAfterSnapClean.length >= 2
+			? osPostGcAfterSnapClean
+			: steadyPostGcClean.length >= 2
+				? steadyPostGcClean
+				: osPostGcAfterSnap.length >= 2
+					? osPostGcAfterSnap
+					: steadyPostGc.length >= 2
+						? steadyPostGc
+						: effectiveSteady;
 	const osBaselineMode =
-		osPostGcAfterSnap.length >= 2
+		osPostGcAfterSnapClean.length >= 2
 			? 'postSnapGc'
-			: steadyPostGc.length >= 2
+			: steadyPostGcClean.length >= 2
 				? 'postGc'
-				: 'allSamples';
+				: osPostGcAfterSnap.length >= 2
+					? 'postSnapGc'
+					: steadyPostGc.length >= 2
+						? 'postGc'
+						: 'allSamples';
+
+	const extSamples = records.filter((r) => r.ext);
+	const lastExt = extSamples.length > 0 ? extSamples[extSamples.length - 1].ext : meta?.initialDiag;
+	const engineMode = lastExt?.engine?.engine ?? lastExt?.engineMode ?? 'css';
+	const isCanvas = engineMode === 'canvas';
+	const isReplay = lastExt?.isReplay === true;
+	const isLive = lastExt?.isReplay === false;
+	const activeSource = lastExt?.activeSource ?? 'unknown';
+	const pipActiveRecords = extSamples.filter((r) => r.ext?.pip?.active);
+	const hasPip = pipActiveRecords.length > 0;
+	const swSamples = records.filter((r) => r.sw);
+	const hasTranslation =
+		extSamples.some((r) => r.ext?.translateEnabled) ||
+		swSamples.some(
+			(r) =>
+				(r.sw?.diag?.translationCacheSize ?? 0) > 0 ||
+				(r.sw?.diag?.openai?.totalDispatchedBatches ?? 0) > 0,
+		);
+	const translateProvider =
+		extSamples.find((r) => r.ext?.translateProvider)?.ext?.translateProvider ??
+		meta?.initialDiag?.translateProvider ??
+		null;
+
+	const scenario = {
+		slug: meta?.scenario ?? `${isLive ? 'live' : isReplay ? 'replay' : 'watch'}-${engineMode}`,
+		engineMode,
+		isCanvas,
+		isReplay,
+		isLive,
+		activeSource,
+		hasPip,
+		hasTranslation,
+		translateProvider,
+	};
 
 	const trends = {
 		jsHeapPostGcMB: olsRegression(extractPoints(heapSource, (r) => r.cdp?.jsHeapUsedMB)),
@@ -223,8 +270,27 @@ function analyzeRun(records, events, meta, warmupMinOverride) {
 		replayBuckets: olsRegression(
 			extractPoints(effectiveSteady, (r) => r.ext?.replayBuffer?.timestampBuckets),
 		),
+		livePaceQueue: olsRegression(
+			extractPoints(effectiveSteady, (r) => r.ext?.content?.livePaceQueueLength),
+		),
 		cssMeasureCache: olsRegression(
 			extractPoints(effectiveSteady, (r) => r.ext?.engine?.measureCacheSize),
+		),
+		canvasImageCache: olsRegression(
+			extractPoints(effectiveSteady, (r) => r.ext?.engine?.imageCacheSize),
+		),
+		canvasImagePending: olsRegression(
+			extractPoints(effectiveSteady, (r) => r.ext?.engine?.imagePendingSize),
+		),
+		pipDomNodes: olsRegression(
+			extractPoints(
+				effectiveSteady.filter((r) => r.ext?.pip?.active),
+				(r) => r.ext?.pip?.domNodes,
+			),
+		),
+		swJsHeapMB: olsRegression(extractPoints(effectiveSteady, (r) => r.sw?.jsHeapUsedMB)),
+		swTranslationCache: olsRegression(
+			extractPoints(effectiveSteady, (r) => r.sw?.diag?.translationCacheSize),
 		),
 	};
 
@@ -264,7 +330,10 @@ function analyzeRun(records, events, meta, warmupMinOverride) {
 	};
 
 	// White-box invariants across ALL samples
-	const extSamples = records.filter((r) => r.ext);
+	const lastSw = swSamples.length > 0 ? swSamples[swSamples.length - 1].sw : null;
+	const canvasSamples = extSamples.filter((r) => r.ext?.engine?.engine === 'canvas');
+	const lastCanvasEng =
+		canvasSamples.length > 0 ? canvasSamples[canvasSamples.length - 1].ext.engine : null;
 	const invariants = {
 		extSamplesCount: extSamples.length,
 		maxItemsByIdDiff: maxOf(extSamples, (r) =>
@@ -289,6 +358,11 @@ function analyzeRun(records, events, meta, warmupMinOverride) {
 		maxElPoolSize: maxOf(extSamples, (r) => r.ext?.engine?.elPoolSize),
 		maxPendingMount: maxOf(extSamples, (r) => r.ext?.engine?.pendingMountSize),
 		maxActiveCount: maxOf(extSamples, (r) => r.ext?.engine?.activeCount),
+		maxImageCacheSize: maxOf(canvasSamples, (r) => r.ext?.engine?.imageCacheSize),
+		maxImagePendingSize: maxOf(canvasSamples, (r) => r.ext?.engine?.imagePendingSize),
+		endImagePendingSize: lastCanvasEng?.imagePendingSize ?? null,
+		maxDrawScratchLength: maxOf(canvasSamples, (r) => r.ext?.engine?.drawScratchLength),
+		canvasDpr: lastCanvasEng?.dpr ?? null,
 		maxReplayBucketMismatch: maxOf(extSamples, (r) => {
 			const b = r.ext?.replayBuffer;
 			if (!b) return null;
@@ -302,12 +376,25 @@ function analyzeRun(records, events, meta, warmupMinOverride) {
 			if (!b || b.minTimestampMs === null || b.minTimestampMs === undefined) return null;
 			return (b.lastOffsetMs - b.minTimestampMs) / 1000;
 		}),
+		maxLivePaceQueue: maxOf(extSamples, (r) => r.ext?.content?.livePaceQueueLength),
+		meanLivePaceQueue: meanOf(effectiveSteady, (r) => r.ext?.content?.livePaceQueueLength),
 		maxUiHostCount: maxOf(extSamples, (r) => r.ext?.content?.uiHostCount),
 		maxModalHostCount: maxOf(extSamples, (r) => r.ext?.content?.modalHostCount),
 		maxCssLayerCount: maxOf(extSamples, (r) => r.ext?.content?.cssLayerCount),
+		maxCanvasLayerCount: maxOf(extSamples, (r) => r.ext?.content?.canvasLayerCount),
 		maxRecentMsgIds: maxOf(extSamples, (r) => r.ext?.content?.recentMsgIdsSize),
-		maxSwInflight: maxOf(records, (r) => r.sw?.diag?.inflightTranslationsSize),
-		maxSwPendingUnsettled: maxOf(records, (r) => r.sw?.diag?.pendingQueueUnsettled),
+		pipActiveSamples: pipActiveRecords.length,
+		maxPipFitBtnCount: maxOf(pipActiveRecords, (r) => r.ext?.pip?.fitBtnCount),
+		pipRafSamples: records.filter((r) => r.frame?.rafSource === 'pip').length,
+		maxSwCacheSize: maxOf(swSamples, (r) => r.sw?.diag?.translationCacheSize),
+		maxSwInflight: maxOf(swSamples, (r) => r.sw?.diag?.inflightTranslationsSize),
+		maxSwActiveTranslations: maxOf(swSamples, (r) => r.sw?.diag?.activeTranslations),
+		maxSwPendingUnsettled: maxOf(swSamples, (r) => r.sw?.diag?.pendingQueueUnsettled),
+		maxOpenAiActive: maxOf(swSamples, (r) => r.sw?.diag?.openai?.activeRequests),
+		maxOpenAiPending: maxOf(swSamples, (r) => r.sw?.diag?.openai?.pendingCount),
+		maxOpenAiBuckets: maxOf(swSamples, (r) => r.sw?.diag?.openai?.bucketCount),
+		maxOpenAiTimers: maxOf(swSamples, (r) => r.sw?.diag?.openai?.activeTimers),
+		lastOpenAiStats: lastSw?.diag?.openai ?? null,
 	};
 
 	const rawErr = records[records.length - 1].errors ?? {};
@@ -415,48 +502,145 @@ function analyzeRun(records, events, meta, warmupMinOverride) {
 		);
 	}
 
-	// 4. White-box CSS engine & ReplayBuffer invariants
+	// 4. White-box engine, stream, PiP & translation invariants
 	if (invariants.extSamplesCount > 0) {
+		const engLabel = isCanvas ? 'Canvas 2D' : 'CSS';
 		const bookMismatch = Math.max(
 			invariants.maxItemsByIdDiff ?? 0,
 			invariants.maxLaneItemsDiff ?? 0,
 		);
 		pushCheck(
-			'CSS 引擎内部账本一致性',
+			`${engLabel} 引擎内部账本一致性`,
 			bookMismatch === 0 ? 'PASS' : 'FAIL',
-			`max(|itemsById-active|)=${invariants.maxItemsByIdDiff ?? 0}, max(|lanes-expectedSlots|)=${invariants.maxLaneItemsDiff ?? 0}`,
+			`max(|itemsById-active|)=${invariants.maxItemsByIdDiff ?? 0}, max(|lanes-expectedSlots|)=${invariants.maxLaneItemsDiff ?? 0}, 同屏峰值=${invariants.maxActiveCount ?? 0}`,
 			bookMismatch === 0 ? 'OK' : `diff=${bookMismatch}`,
 		);
 
-		const orphanMax = invariants.maxOrphanStageChildren ?? 0;
-		pushCheck(
-			'CSS Stage 孤儿节点检查',
-			orphanMax <= 0 ? 'PASS' : 'FAIL',
-			`max(stageChildren - activeCount) = ${orphanMax}，elPool 峰值 = ${invariants.maxElPoolSize ?? 0} (上限 64)`,
-			orphanMax <= 0 ? '0 orphans' : `+${orphanMax} orphans`,
-		);
+		if (isCanvas) {
+			const imgCapExceeded = (invariants.maxImageCacheSize ?? 0) > 512;
+			const stuckPending = (invariants.endImagePendingSize ?? 0) > 5;
+			const scratchCap = Math.max(64, (invariants.maxActiveCount ?? 0) * 2 + 50);
+			const scratchExceeded = (invariants.maxDrawScratchLength ?? 0) > scratchCap;
+			const canvasStatus =
+				imgCapExceeded || scratchExceeded ? 'FAIL' : stuckPending ? 'WARN' : 'PASS';
+			pushCheck(
+				'Canvas 2D 图片缓存与渲染缓冲',
+				canvasStatus,
+				`imageCache 峰值=${invariants.maxImageCacheSize ?? 0} (上限 512), imagePending 峰/尾=${invariants.maxImagePendingSize ?? 0}/${invariants.endImagePendingSize ?? 0}, drawScratch 峰值=${invariants.maxDrawScratchLength ?? 0}, dpr=${invariants.canvasDpr ?? '?'}`,
+				`img=${invariants.maxImageCacheSize ?? 0}/512`,
+			);
+		} else {
+			const orphanMax = invariants.maxOrphanStageChildren ?? 0;
+			pushCheck(
+				'CSS Stage 孤儿节点检查',
+				orphanMax <= 0 ? 'PASS' : 'FAIL',
+				`max(stageChildren - activeCount) = ${orphanMax}，elPool 峰值 = ${invariants.maxElPoolSize ?? 0} (上限 64)`,
+				orphanMax <= 0 ? '0 orphans' : `+${orphanMax} orphans`,
+			);
+		}
 
 		const hostMax = Math.max(
 			invariants.maxUiHostCount ?? 0,
 			invariants.maxModalHostCount ?? 0,
 			invariants.maxCssLayerCount ?? 0,
+			invariants.maxCanvasLayerCount ?? 0,
+			hasPip ? (invariants.maxPipFitBtnCount ?? 0) : 0,
 		);
 		pushCheck(
-			'扩展 Shadow DOM 单例隔离',
+			'扩展 Shadow DOM 与渲染层单例隔离',
 			hostMax <= 1 ? 'PASS' : 'FAIL',
-			`uiHost<=${invariants.maxUiHostCount}, modalHost<=${invariants.maxModalHostCount}, cssLayer<=${invariants.maxCssLayerCount}`,
+			`uiHost<=${invariants.maxUiHostCount}, modalHost<=${invariants.maxModalHostCount}, cssLayer<=${invariants.maxCssLayerCount}, canvasLayer<=${invariants.maxCanvasLayerCount ?? 0}${hasPip ? `, pipFitBtn<=${invariants.maxPipFitBtnCount ?? 0}` : ''}`,
 			`max=${hostMax}`,
 		);
 
-		const bufMismatch = invariants.maxReplayBucketMismatch ?? 0;
-		const lagSec = invariants.maxReplayEvictLagSec;
-		const bufStatus = bufMismatch > 0 ? 'FAIL' : lagSec !== null && lagSec > 90 ? 'WARN' : 'PASS';
-		pushCheck(
-			'ReplayBuffer 结构与淘汰水位',
-			bufStatus,
-			`桶结构差=${bufMismatch}, 最大历史滞留=${lagSec !== null ? `${round(lagSec, 1)}s` : 'N/A'} (正常<=65s), 峰值 actions=${trends.replayActions?.max ?? 0}`,
-			bufStatus,
-		);
+		if (isLive) {
+			const paceMax = invariants.maxLivePaceQueue ?? 0;
+			const paceSlope = trends.livePaceQueue?.slopePerMin ?? 0;
+			const paceStatus =
+				paceMax > 300 || (paceSlope > 3 && paceMax > 100)
+					? 'FAIL'
+					: paceMax > 120 || paceSlope > 1.5
+						? 'WARN'
+						: 'PASS';
+			pushCheck(
+				'直播平滑队列 (livePaceQueue) 水位',
+				paceStatus,
+				`峰值=${paceMax}, 稳态均值=${invariants.meanLivePaceQueue ?? 0}, 斜率=${paceSlope}/min`,
+				`max=${paceMax}`,
+			);
+
+			const recentMax = invariants.maxRecentMsgIds ?? 0;
+			pushCheck(
+				'页面去重缓存 (recentMsgIds) 上界',
+				recentMax <= 300 ? 'PASS' : 'FAIL',
+				`峰值=${recentMax} (LRU 上限 300)`,
+				`${recentMax}/300`,
+			);
+		} else {
+			const bufMismatch = invariants.maxReplayBucketMismatch ?? 0;
+			const lagSec = invariants.maxReplayEvictLagSec;
+			const bufStatus = bufMismatch > 0 ? 'FAIL' : lagSec !== null && lagSec > 90 ? 'WARN' : 'PASS';
+			pushCheck(
+				'ReplayBuffer 结构与淘汰水位',
+				bufStatus,
+				`桶结构差=${bufMismatch}, 最大历史滞留=${lagSec !== null ? `${round(lagSec, 1)}s` : 'N/A'} (正常<=65s), 峰值 actions=${trends.replayActions?.max ?? 0}`,
+				bufStatus,
+			);
+		}
+
+		if (hasPip) {
+			const pipDom = trends.pipDomNodes;
+			const pipDomLeak = pipDom && pipDom.slopePerMin > 10 && pipDom.netDelta > 150;
+			const pipDomWarn = pipDom && pipDom.slopePerMin > 3 && pipDom.netDelta > 50;
+			const pipStatus =
+				(invariants.maxPipFitBtnCount ?? 0) > 1 || pipDomLeak
+					? 'FAIL'
+					: pipDomWarn
+						? 'WARN'
+						: 'PASS';
+			pushCheck(
+				'Document PiP 窗口稳定性与 rAF 采集',
+				pipStatus,
+				`PiP 活跃样本=${invariants.pipActiveSamples}/${invariants.extSamplesCount}, PiP rAF 样本=${invariants.pipRafSamples}, PiP DOM 节点=${pipDom ? `${pipDom.start} -> ${pipDom.end} (斜率 ${pipDom.slopePerMin}/min)` : 'N/A'}`,
+				pipStatus,
+			);
+		}
+
+		if (hasTranslation) {
+			const cacheOver = (invariants.maxSwCacheSize ?? 0) > 1000;
+			const googleOver = (invariants.maxSwPendingUnsettled ?? 0) > 48;
+			const openaiOver =
+				(invariants.maxOpenAiPending ?? 0) > 64 || (invariants.maxOpenAiActive ?? 0) > 4;
+			const inflightLeak = (invariants.maxSwInflight ?? 0) > 80;
+			const tlStatus =
+				cacheOver || googleOver || openaiOver ? 'FAIL' : inflightLeak ? 'WARN' : 'PASS';
+			const oa = invariants.lastOpenAiStats;
+			const oaDetail = oa
+				? `, OpenAI(batches=${oa.totalDispatchedBatches} items=${oa.totalTranslatedItems} fail=${oa.totalFailedBatches} evict=${oa.totalEvictedItems} exp=${oa.totalExpiredItems} maxPend=${invariants.maxOpenAiPending ?? 0}/64 maxAct=${invariants.maxOpenAiActive ?? 0}/4)`
+				: '';
+			pushCheck(
+				'翻译缓存与并发队列 (Service Worker)',
+				tlStatus,
+				`cache 峰=${invariants.maxSwCacheSize ?? 0}/1000, inflight 峰=${invariants.maxSwInflight ?? 0}, googlePend 峰=${invariants.maxSwPendingUnsettled ?? 0}/48${oaDetail}`,
+				`cache=${invariants.maxSwCacheSize ?? 0}/1000`,
+			);
+
+			if (trends.swJsHeapMB && trends.swJsHeapMB.count >= 2) {
+				const t = trends.swJsHeapMB;
+				const swHeapStatus =
+					t.slopePerMin > 0.4 && t.netDelta > 10
+						? 'FAIL'
+						: t.slopePerMin > 0.15 && t.netDelta > 4
+							? 'WARN'
+							: 'PASS';
+				pushCheck(
+					'Service Worker JS Heap 趋势',
+					swHeapStatus,
+					`斜率 ${t.slopePerMin} MB/min，净变化 ${t.netDelta >= 0 ? '+' : ''}${t.netDelta} MB (峰 ${t.max} MB)`,
+					`${t.start} -> ${t.end} MB`,
+				);
+			}
+		}
 	} else {
 		pushCheck(
 			'白盒探针 (__YTCD_DIAG__)',
@@ -508,6 +692,7 @@ function analyzeRun(records, events, meta, warmupMinOverride) {
 
 	return {
 		overall,
+		scenario,
 		totalSamples: records.length,
 		postGcSamples: records.filter((r) => r.postGc).length,
 		totalDurationSec: round(totalDurationSec, 1),
@@ -554,12 +739,25 @@ function buildHtmlReport(summary, records, events) {
 			act: r.ext?.engine?.activeCount ?? null,
 			stg: r.ext?.engine?.stageChildCount ?? null,
 			pool: r.ext?.engine?.elPoolSize ?? null,
+			imgC: r.ext?.engine?.imageCacheSize ?? null,
+			imgP: r.ext?.engine?.imagePendingSize ?? null,
+			scr: r.ext?.engine?.drawScratchLength ?? null,
 			bufA: r.ext?.replayBuffer?.actionCount ?? null,
 			bufB: r.ext?.replayBuffer?.timestampBuckets ?? null,
 			lagS:
 				r.ext?.replayBuffer && r.ext.replayBuffer.minTimestampMs !== null
 					? round((r.ext.replayBuffer.lastOffsetMs - r.ext.replayBuffer.minTimestampMs) / 1000, 1)
 					: null,
+			pace: r.ext?.content?.livePaceQueueLength ?? null,
+			recIds: r.ext?.content?.recentMsgIdsSize ?? null,
+			pipOn: r.ext?.pip ? (r.ext.pip.active ? 1 : 0) : null,
+			pipDom: r.ext?.pip?.domNodes ?? null,
+			engW: r.ext?.engine?.width ?? null,
+			swHeap: r.sw?.jsHeapUsedMB ?? null,
+			tlCache: r.sw?.diag?.translationCacheSize ?? null,
+			tlInf: r.sw?.diag?.inflightTranslationsSize ?? null,
+			oaPend: r.sw?.diag?.openai?.pendingCount ?? null,
+			oaAct: r.sw?.diag?.openai?.activeRequests ?? null,
 		}));
 
 	const badgeColor =
@@ -710,8 +908,9 @@ function buildHtmlReport(summary, records, events) {
 		<div>
 			<h1>YT Live Danmaku CC — 长时性能与内存审查报告</h1>
 			<div class="muted">
-				场景: ${escapeHtml(summary.meta?.initialDiag?.engineMode ?? 'css')} /
-				${summary.meta?.initialDiag?.isReplay ? 'VOD Replay' : 'Watch Page'} |
+				场景: ${escapeHtml(summary.scenario.isCanvas ? 'Canvas 2D' : 'CSS')} /
+				${escapeHtml(summary.scenario.isLive ? 'Live Stream' : summary.scenario.isReplay ? 'VOD Replay' : 'Watch Page')} /
+				${escapeHtml(summary.scenario.activeSource)}${summary.scenario.hasPip ? ' / Document PiP' : ''}${summary.scenario.hasTranslation ? ` / Translate (${escapeHtml(summary.scenario.translateProvider ?? 'on')})` : ''} |
 				时长: ${summary.totalDurationMin} min (稳态起算: ${summary.warmupMin} min) |
 				样本: ${summary.totalSamples} (Post-GC: ${summary.postGcSamples})
 			</div>
@@ -742,9 +941,17 @@ function buildHtmlReport(summary, records, events) {
 			<div class="sub">LongTask: ${summary.perfCompare.longTasksPerSample.total} 次 (max ${summary.perfCompare.longTasksPerSample.maxDurationMs ?? 0}ms)</div>
 		</div>
 		<div class="card">
-			<div class="k">CSS 孤儿节点 / 账本差</div>
-			<div class="v">${summary.invariants.maxOrphanStageChildren ?? '?'} / ${Math.max(summary.invariants.maxItemsByIdDiff ?? 0, summary.invariants.maxLaneItemsDiff ?? 0)}</div>
-			<div class="sub">elPool 峰 ${summary.invariants.maxElPoolSize ?? '?'} | 同屏弹幕峰 ${summary.invariants.maxActiveCount ?? '?'}</div>
+			<div class="k">${summary.scenario.isCanvas ? 'Canvas 图片缓存 / 账本差' : 'CSS 孤儿节点 / 账本差'}</div>
+			<div class="v">${
+				summary.scenario.isCanvas
+					? `${summary.invariants.maxImageCacheSize ?? '?'} / ${Math.max(summary.invariants.maxItemsByIdDiff ?? 0, summary.invariants.maxLaneItemsDiff ?? 0)}`
+					: `${summary.invariants.maxOrphanStageChildren ?? '?'} / ${Math.max(summary.invariants.maxItemsByIdDiff ?? 0, summary.invariants.maxLaneItemsDiff ?? 0)}`
+			}</div>
+			<div class="sub">${
+				summary.scenario.isCanvas
+					? `imgPending 峰 ${summary.invariants.maxImagePendingSize ?? '?'} | 同屏弹幕峰 ${summary.invariants.maxActiveCount ?? '?'}`
+					: `elPool 峰 ${summary.invariants.maxElPoolSize ?? '?'} | 同屏弹幕峰 ${summary.invariants.maxActiveCount ?? '?'}`
+			}</div>
 		</div>
 		<div class="card">
 			<div class="k">本扩展错误 / 页面异常</div>
@@ -775,6 +982,7 @@ function buildHtmlReport(summary, records, events) {
 <script>
 const DATA = ${JSON.stringify(chartData)};
 const WARMUP_MIN = ${JSON.stringify(summary.warmupMin)};
+const SCENARIO = ${JSON.stringify(summary.scenario)};
 
 function renderChart(container, title, subtitle, seriesList, yUnit = '') {
 	const card = document.createElement('div');
@@ -867,17 +1075,49 @@ renderChart(chartsEl, 'DOM 节点与事件监听器', '稳态下应围绕均值�
 	{ label: 'Event Listeners', color: '#fbbf24', get: d => d.listeners },
 ]);
 
-renderChart(chartsEl, 'CSS 引擎白盒水位', 'stageChildren 应 <= activeCount', [
-	{ label: 'activeCount', color: '#60a5fa', get: d => d.act },
-	{ label: 'stageChildren', color: '#f43f5e', get: d => d.stg },
-	{ label: 'elPoolSize', color: '#a3e635', get: d => d.pool },
-]);
+if (SCENARIO.isCanvas) {
+	renderChart(chartsEl, 'Canvas 2D 引擎白盒水位', 'imageCache 上限 512，imagePending 应回落至 0', [
+		{ label: 'activeCount', color: '#60a5fa', get: d => d.act },
+		{ label: 'imageCacheSize', color: '#a3e635', get: d => d.imgC },
+		{ label: 'imagePendingSize', color: '#f43f5e', get: d => d.imgP },
+		{ label: 'drawScratchLength', color: '#fbbf24', get: d => d.scr },
+	]);
+} else {
+	renderChart(chartsEl, 'CSS 引擎白盒水位', 'stageChildren 应 <= activeCount', [
+		{ label: 'activeCount', color: '#60a5fa', get: d => d.act },
+		{ label: 'stageChildren', color: '#f43f5e', get: d => d.stg },
+		{ label: 'elPoolSize', color: '#a3e635', get: d => d.pool },
+	]);
+}
 
-renderChart(chartsEl, 'ReplayBuffer 缓冲与淘汰', 'lagSec 正常应 <= 65s', [
-	{ label: 'bufferedActions', color: '#c084fc', get: d => d.bufA },
-	{ label: 'timestampBuckets', color: '#2dd4bf', get: d => d.bufB },
-	{ label: 'evictLagSec (x10)', color: '#fb923c', get: d => d.lagS !== null ? d.lagS * 10 : null },
-]);
+if (SCENARIO.isLive) {
+	renderChart(chartsEl, '直播平滑队列与去重缓存', 'livePaceQueue 应平滑回落，recentMsgIds <= 300', [
+		{ label: 'livePaceQueueLength', color: '#c084fc', get: d => d.pace },
+		{ label: 'recentMsgIdsSize', color: '#2dd4bf', get: d => d.recIds },
+	]);
+} else {
+	renderChart(chartsEl, 'ReplayBuffer 缓冲与淘汰', 'lagSec 正常应 <= 65s', [
+		{ label: 'bufferedActions', color: '#c084fc', get: d => d.bufA },
+		{ label: 'timestampBuckets', color: '#2dd4bf', get: d => d.bufB },
+		{ label: 'evictLagSec (x10)', color: '#fb923c', get: d => d.lagS !== null ? d.lagS * 10 : null },
+	]);
+}
+
+if (SCENARIO.hasPip) {
+	renderChart(chartsEl, 'Document PiP 窗口与节点水位', '监控 PiP 文档节点是否收敛', [
+		{ label: 'pipDomNodes', color: '#38bdf8', get: d => d.pipDom },
+		{ label: 'engineWidth (px)', color: '#a78bfa', get: d => d.engW },
+	]);
+}
+
+if (SCENARIO.hasTranslation) {
+	renderChart(chartsEl, '翻译队列与 Service Worker 内存', 'cache <= 1000，pending 应快速回落', [
+		{ label: 'SW Heap (MB x10)', color: '#38bdf8', get: d => d.swHeap !== null ? d.swHeap * 10 : null },
+		{ label: 'translationCache', color: '#4ade80', get: d => d.tlCache },
+		{ label: 'inflight', color: '#f43f5e', get: d => d.tlInf },
+		{ label: 'openaiPending', color: '#fbbf24', get: d => d.oaPend },
+	]);
+}
 
 renderChart(chartsEl, '主线程流畅度 (FPS & P95 & LongTasks)', '监控是否越看越卡', [
 	{ label: 'FPS', color: '#4ade80', get: d => d.fps },

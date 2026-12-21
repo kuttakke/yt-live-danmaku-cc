@@ -37,8 +37,11 @@ function parseArgs(argv) {
 		targetFilter: '',
 		profileMatch: 'yt-canvas-danmaku-edge-test',
 		outDir: '',
+		scenario: '',
 		perturb: false,
 		perturbEveryMin: 10,
+		perturbMode: 'auto',
+		openPip: false,
 		loopVideo: false,
 		autoReport: true,
 		help: false,
@@ -90,11 +93,20 @@ function parseArgs(argv) {
 			case '--out':
 				args.outDir = String(next());
 				break;
+			case '--scenario':
+				args.scenario = String(next()).replace(/[^a-zA-Z0-9_-]/g, '-');
+				break;
 			case '--perturb':
 				args.perturb = true;
 				break;
 			case '--perturb-every':
 				args.perturbEveryMin = Number(next());
+				break;
+			case '--perturb-mode':
+				args.perturbMode = String(next()).toLowerCase();
+				break;
+			case '--open-pip':
+				args.openPip = true;
 				break;
 			case '--loop-video':
 				args.loopVideo = true;
@@ -146,10 +158,13 @@ Options:
   --no-snapshots         Disable heap snapshot capture
   --target <substr>      Filter watch page URL substring
   --profile-match <str>  Edge command-line substring to isolate test browser processes
-  --perturb              Enable periodic replay perturbations (pause/resume/seek)
+  --perturb              Enable periodic perturbations (default mode: auto)
   --perturb-every <min>  Perturbation interval in minutes (default: 10)
+  --perturb-mode <mode>  Perturbation mode: auto | replay | resize | pip-resize | pip-toggle | all
+  --open-pip             Click #yt-cd-btn-pip via trusted CDP input before starting run
   --loop-video           Auto-restart VOD from t=0 if video reaches ended state
-  --out <dir>            Output directory (default: .output/soak-runs/replay-css-<timestamp>)
+  --scenario <name>      Explicit scenario prefix for output dir (default: auto-detected)
+  --out <dir>            Output directory (default: .output/soak-runs/<scenario>-<timestamp>)
   --no-report            Skip automatic HTML report generation on exit
 `);
 }
@@ -318,24 +333,64 @@ const INJECT_PERF_PROBE_EXPR = `(() => {
 	const existing = window.__YTCD_SOAK_PERF__;
 	if (existing && existing.active) return { installed: true, reused: true };
 
+	const getActiveWin = () => {
+		const pw = window.documentPictureInPicture?.window;
+		if (pw && !pw.closed && typeof pw.requestAnimationFrame === 'function') {
+			return { win: pw, source: 'pip' };
+		}
+		return { win: window, source: 'main' };
+	};
+
 	const state = {
 		active: true,
 		rafId: 0,
+		rafWin: null,
+		rafSource: 'main',
 		lastRaf: 0,
 		frameDeltas: [],
 		longTaskCount: 0,
 		longTaskTotalMs: 0,
 		longTaskMaxMs: 0,
 		observer: null,
+		cancelCurrentRaf() {
+			if (this.rafId) {
+				try {
+					(this.rafWin?.cancelAnimationFrame ?? cancelAnimationFrame)(this.rafId);
+				} catch {}
+				this.rafId = 0;
+			}
+		},
+		scheduleLoop() {
+			if (!this.active) return;
+			const target = getActiveWin();
+			if (this.rafWin !== target.win) {
+				this.cancelCurrentRaf();
+				this.rafWin = target.win;
+				this.rafSource = target.source;
+				this.lastRaf = 0;
+			}
+			if (!this.rafId) {
+				try {
+					this.rafId = this.rafWin.requestAnimationFrame(loop);
+				} catch {
+					this.rafWin = window;
+					this.rafSource = 'main';
+					this.lastRaf = 0;
+					this.rafId = window.requestAnimationFrame(loop);
+				}
+			}
+		},
 		stop() {
 			this.active = false;
-			if (this.rafId) cancelAnimationFrame(this.rafId);
-			this.rafId = 0;
+			this.cancelCurrentRaf();
+			this.rafWin = null;
 			try { this.observer?.disconnect(); } catch {}
 			this.observer = null;
 			this.frameDeltas.length = 0;
 		},
 		flush() {
+			// Re-align rAF target if PiP opened or closed since the last frame
+			this.scheduleLoop();
 			const deltas = this.frameDeltas.splice(0, this.frameDeltas.length);
 			let frames = deltas.length;
 			let avgMs = null;
@@ -362,6 +417,7 @@ const INJECT_PERF_PROBE_EXPR = `(() => {
 				maxMs = deltas[frames - 1];
 			}
 			const result = {
+				rafSource: this.rafSource,
 				frames,
 				fps: avgMs && avgMs > 0 ? 1000 / avgMs : null,
 				avgMs,
@@ -385,18 +441,26 @@ const INJECT_PERF_PROBE_EXPR = `(() => {
 	};
 
 	const loop = (now) => {
+		state.rafId = 0;
 		if (!state.active) return;
-		if (state.lastRaf > 0) {
-			const dt = now - state.lastRaf;
-			if (dt > 0 && dt < 2000) {
-				state.frameDeltas.push(dt);
-				if (state.frameDeltas.length > 4000) state.frameDeltas.shift();
+		const target = getActiveWin();
+		if (target.win !== state.rafWin) {
+			state.rafWin = target.win;
+			state.rafSource = target.source;
+			state.lastRaf = 0;
+		} else {
+			if (state.lastRaf > 0) {
+				const dt = now - state.lastRaf;
+				if (dt > 0 && dt < 2000) {
+					state.frameDeltas.push(dt);
+					if (state.frameDeltas.length > 4000) state.frameDeltas.shift();
+				}
 			}
+			state.lastRaf = now;
 		}
-		state.lastRaf = now;
-		state.rafId = requestAnimationFrame(loop);
+		state.scheduleLoop();
 	};
-	state.rafId = requestAnimationFrame(loop);
+	state.scheduleLoop();
 
 	if (typeof PerformanceObserver === 'function') {
 		try {
@@ -550,14 +614,69 @@ async function captureHeapSnapshot(cdp, filePath) {
 	};
 }
 
+async function getBrowserWsUrl(host, port) {
+	const res = await fetch(`http://${host}:${port}/json/version`);
+	if (!res.ok) throw new Error(`Failed to fetch /json/version: HTTP ${res.status}`);
+	const data = await res.json();
+	return data.webSocketDebuggerUrl ?? null;
+}
+
+function getEvalException(res) {
+	const det = res?.exceptionDetails;
+	if (!det) return null;
+	return det.exception?.description ?? det.text ?? 'Runtime.evaluate exception';
+}
+
+async function clickElementTrusted(pageCdp, selector) {
+	const rectRes = await pageCdp.send('Runtime.evaluate', {
+		expression: `(() => {
+			const player = document.querySelector('#movie_player');
+			if (player) {
+				player.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 200, clientY: 200 }));
+			}
+			const el = document.querySelector(${JSON.stringify(selector)});
+			if (!el) return null;
+			const r = el.getBoundingClientRect();
+			if (r.width <= 0 || r.height <= 0) return null;
+			return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+		})()`,
+		returnByValue: true,
+	});
+	const pt = rectRes.result?.value;
+	if (!pt) return false;
+	await pageCdp.send('Input.dispatchMouseEvent', {
+		type: 'mouseMoved',
+		x: pt.x,
+		y: pt.y,
+	});
+	await sleep(60);
+	await pageCdp.send('Input.dispatchMouseEvent', {
+		type: 'mousePressed',
+		x: pt.x,
+		y: pt.y,
+		button: 'left',
+		clickCount: 1,
+	});
+	await pageCdp.send('Input.dispatchMouseEvent', {
+		type: 'mouseReleased',
+		x: pt.x,
+		y: pt.y,
+		button: 'left',
+		clickCount: 1,
+	});
+	return true;
+}
+
 async function runReplayPerturbation(pageCdp, logEvent) {
 	logEvent('perturbation_start', { kind: 'replay_pause_seek' });
 	try {
 		const res = await pageCdp.send('Runtime.evaluate', {
 			expression: `(async () => {
-				const v = document.querySelector('#movie_player video');
+				const v =
+					document.querySelector('#movie_player video') ||
+					window.documentPictureInPicture?.window?.document?.querySelector('#movie_player video');
 				if (!v || !Number.isFinite(v.duration) || v.duration < 60) {
-					return { skipped: true, reason: 'video_unavailable_or_too_short' };
+					return { skipped: true, reason: 'video_unavailable_or_live' };
 				}
 				const before = v.currentTime;
 				const wasPaused = v.paused;
@@ -584,10 +703,235 @@ async function runReplayPerturbation(pageCdp, logEvent) {
 			awaitPromise: true,
 			returnByValue: true,
 		});
-		logEvent('perturbation_done', res.result?.value ?? {});
+		const evalErr = getEvalException(res);
+		if (evalErr) {
+			logEvent('perturbation_error', { kind: 'replay_pause_seek', message: evalErr });
+		} else {
+			logEvent('perturbation_done', { kind: 'replay_pause_seek', ...(res.result?.value ?? {}) });
+		}
 	} catch (err) {
-		logEvent('perturbation_error', { message: String(err?.message ?? err) });
+		logEvent('perturbation_error', {
+			kind: 'replay_pause_seek',
+			message: String(err?.message ?? err),
+		});
 	}
+}
+
+async function resizePipViaBrowserCdp(host, port, watchTargetId, pageCdp) {
+	const browserWsUrl = await getBrowserWsUrl(host, port);
+	if (!browserWsUrl) return null;
+
+	const targets = await listTargets(host, port);
+	// Document PiP window appears as a page target whose URL is about:blank (often with parentId/title)
+	const pipTarget = targets.find(
+		(t) =>
+			t.type === 'page' &&
+			t.id !== watchTargetId &&
+			t.webSocketDebuggerUrl &&
+			(t.url === 'about:blank' || t.url === ''),
+	);
+	if (!pipTarget) return null;
+
+	const browserCdp = new CdpClient(browserWsUrl);
+	const pipCdp = new CdpClient(pipTarget.webSocketDebuggerUrl);
+	try {
+		await browserCdp.connect(5000);
+		await pipCdp.connect(5000);
+		const { windowId, bounds } = await browserCdp.send('Browser.getWindowForTarget', {
+			targetId: pipTarget.id,
+		});
+		if (!windowId || !bounds) return null;
+
+		const origW = bounds.width ?? 640;
+		const origH = bounds.height ?? 360;
+		const testW = Math.max(420, Math.round(origW * 0.8));
+		const testH = Math.max(320, Math.round(origH * 1.25));
+
+		await browserCdp.send('Browser.setWindowBounds', {
+			windowId,
+			bounds: { width: testW, height: testH },
+		});
+		await sleep(2000);
+
+		// Check if #yt-cd-pip-fit became visible and click it with trusted CDP input
+		const fitStateRes = await pageCdp.send('Runtime.evaluate', {
+			expression: `(() => {
+				const pw = window.documentPictureInPicture?.window;
+				const btn = pw?.document?.querySelector('#yt-cd-pip-fit');
+				if (!btn) return { shown: false };
+				return { shown: getComputedStyle(btn).display !== 'none', innerW: pw.innerWidth, innerH: pw.innerHeight };
+			})()`,
+			returnByValue: true,
+		});
+		const fitShown = Boolean(fitStateRes.result?.value?.shown);
+		let fitClicked = false;
+		if (fitShown) {
+			// Hover body first so :hover reveals opacity/pointer-events, then click #yt-cd-pip-fit
+			const btnRectRes = await pipCdp.send('Runtime.evaluate', {
+				expression: `(() => {
+					const btn = document.querySelector('#yt-cd-pip-fit');
+					if (!btn) return null;
+					const r = btn.getBoundingClientRect();
+					return r.width > 0 && r.height > 0 ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+				})()`,
+				returnByValue: true,
+			});
+			const pt = btnRectRes.result?.value;
+			if (pt) {
+				await pipCdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y });
+				await sleep(150);
+				await pipCdp.send('Input.dispatchMouseEvent', {
+					type: 'mousePressed',
+					x: pt.x,
+					y: pt.y,
+					button: 'left',
+					clickCount: 1,
+				});
+				await pipCdp.send('Input.dispatchMouseEvent', {
+					type: 'mouseReleased',
+					x: pt.x,
+					y: pt.y,
+					button: 'left',
+					clickCount: 1,
+				});
+				fitClicked = true;
+				await sleep(1500);
+			}
+		}
+
+		await browserCdp.send('Browser.setWindowBounds', {
+			windowId,
+			bounds: { width: origW, height: origH },
+		});
+		await sleep(1200);
+
+		const finalRes = await pageCdp.send('Runtime.evaluate', {
+			expression: `(() => {
+				const pw = window.documentPictureInPicture?.window;
+				return pw ? { finalW: pw.innerWidth, finalH: pw.innerHeight } : {};
+			})()`,
+			returnByValue: true,
+		});
+		return {
+			skipped: false,
+			mode: 'pip_resize_cdp',
+			origW,
+			origH,
+			testW,
+			testH,
+			fitShown,
+			fitClicked,
+			...(finalRes.result?.value ?? {}),
+		};
+	} finally {
+		pipCdp.close();
+		browserCdp.close();
+	}
+}
+
+async function runResizePerturbation(pageCdp, host, port, watchTargetId, logEvent) {
+	logEvent('perturbation_start', { kind: 'resize' });
+	try {
+		const pipCheck = await pageCdp.send('Runtime.evaluate', {
+			expression: `Boolean(window.documentPictureInPicture?.window && !window.documentPictureInPicture.window.closed)`,
+			returnByValue: true,
+		});
+		if (pipCheck.result?.value) {
+			const cdpResult = await resizePipViaBrowserCdp(host, port, watchTargetId, pageCdp);
+			if (cdpResult) {
+				logEvent('perturbation_done', { kind: 'resize', ...cdpResult });
+				return;
+			}
+		}
+
+		const res = await pageCdp.send('Runtime.evaluate', {
+			expression: `(async () => {
+				const sizeBtn = document.querySelector('.ytp-size-button');
+				if (!sizeBtn) return { skipped: true, reason: 'size_button_unavailable' };
+				sizeBtn.click();
+				await new Promise((r) => setTimeout(r, 3000));
+				sizeBtn.click();
+				await new Promise((r) => setTimeout(r, 2000));
+				return { skipped: false, mode: 'theater_toggle' };
+			})()`,
+			awaitPromise: true,
+			returnByValue: true,
+		});
+		const evalErr = getEvalException(res);
+		if (evalErr) {
+			logEvent('perturbation_error', { kind: 'resize', message: evalErr });
+		} else {
+			logEvent('perturbation_done', { kind: 'resize', ...(res.result?.value ?? {}) });
+		}
+	} catch (err) {
+		logEvent('perturbation_error', { kind: 'resize', message: String(err?.message ?? err) });
+	}
+}
+
+async function runPipTogglePerturbation(pageCdp, host, port, watchTargetId, logEvent) {
+	logEvent('perturbation_start', { kind: 'pip_toggle' });
+	try {
+		const checkRes = await pageCdp.send('Runtime.evaluate', {
+			expression: `Boolean(window.documentPictureInPicture?.window && !window.documentPictureInPicture.window.closed)`,
+			returnByValue: true,
+		});
+		const wasActive = Boolean(checkRes.result?.value);
+		if (wasActive) {
+			await pageCdp.send('Runtime.evaluate', {
+				expression: `window.documentPictureInPicture?.window?.close()`,
+			});
+			await sleep(2500);
+			const reopened = await clickElementTrusted(pageCdp, '#yt-cd-btn-pip');
+			await sleep(2000);
+			logEvent('perturbation_done', { kind: 'pip_toggle', cycle: 'close_then_reopen', reopened });
+			return;
+		}
+		const opened = await clickElementTrusted(pageCdp, '#yt-cd-btn-pip');
+		if (!opened) {
+			logEvent('perturbation_done', {
+				kind: 'pip_toggle',
+				skipped: true,
+				reason: 'pip_button_not_found',
+			});
+			return;
+		}
+		await sleep(3500);
+		const resizeInfo = await resizePipViaBrowserCdp(host, port, watchTargetId, pageCdp).catch(
+			() => null,
+		);
+		await sleep(1500);
+		const closedRes = await pageCdp.send('Runtime.evaluate', {
+			expression: `(() => {
+				const pw = window.documentPictureInPicture?.window;
+				if (!pw || pw.closed) return { openedOk: false };
+				const size = { w: pw.innerWidth, h: pw.innerHeight };
+				pw.close();
+				return { openedOk: true, ...size };
+			})()`,
+			returnByValue: true,
+		});
+		await sleep(2000);
+		logEvent('perturbation_done', {
+			kind: 'pip_toggle',
+			cycle: 'open_resize_close',
+			resized: Boolean(resizeInfo),
+			...(closedRes.result?.value ?? {}),
+		});
+	} catch (err) {
+		logEvent('perturbation_error', { kind: 'pip_toggle', message: String(err?.message ?? err) });
+	}
+}
+
+function buildScenarioSlug(diag, explicit) {
+	if (explicit) return explicit;
+	const stream = diag?.isReplay === true ? 'replay' : diag?.isReplay === false ? 'live' : 'watch';
+	const engine = diag?.engineMode || 'css';
+	const tags = [stream, engine];
+	if (diag?.pip?.active) tags.push('pip');
+	if (diag?.translateEnabled) {
+		tags.push(diag.translateProvider === 'openai' ? 'tl-openai' : 'tl-google');
+	}
+	return tags.join('-');
 }
 
 async function main() {
@@ -597,39 +941,33 @@ async function main() {
 		return;
 	}
 
-	const outDir =
-		args.outDir ||
-		path.join(ROOT_DIR, '.output', 'soak-runs', `replay-css-${formatTimestampForDir()}`);
-	fs.mkdirSync(outDir, { recursive: true });
-
-	const metricsPath = path.join(outDir, 'metrics.jsonl');
-	const eventsPath = path.join(outDir, 'events.jsonl');
-	const metaPath = path.join(outDir, 'meta.json');
-
-	const metricsStream = fs.createWriteStream(metricsPath, { flags: 'a' });
-	const eventsStream = fs.createWriteStream(eventsPath, { flags: 'a' });
-
-	const logEvent = (type, data = {}) => {
-		const record = { ts: Date.now(), iso: new Date().toISOString(), type, ...data };
-		eventsStream.write(`${JSON.stringify(record)}\n`);
-	};
-
 	console.log(`[soak] Connecting to CDP at http://${args.host}:${args.port} ...`);
 	const targets = await listTargets(args.host, args.port);
 	const watchTarget = targets.find(
 		(t) =>
 			t.type === 'page' &&
 			typeof t.url === 'string' &&
-			t.url.includes('youtube.com/watch') &&
+			(t.url.includes('youtube.com/watch') || t.url.includes('youtube.com/live/')) &&
 			(!args.targetFilter || t.url.includes(args.targetFilter)),
 	);
 
 	if (!watchTarget?.webSocketDebuggerUrl) {
 		const pageUrls = targets.filter((t) => t.type === 'page').map((t) => t.url);
 		throw new Error(
-			`No YouTube /watch page target found on port ${args.port}. Open a YouTube VOD first.\nOpen pages:\n  - ${pageUrls.join('\n  - ')}`,
+			`No YouTube watch/live page target found on port ${args.port}. Open a YouTube video or live stream first.\nOpen pages:\n  - ${pageUrls.join('\n  - ')}`,
 		);
 	}
+
+	const bufferedEvents = [];
+	let eventsStream = null;
+	const logEvent = (type, data = {}) => {
+		const record = { ts: Date.now(), iso: new Date().toISOString(), type, ...data };
+		if (eventsStream) {
+			eventsStream.write(`${JSON.stringify(record)}\n`);
+		} else {
+			bufferedEvents.push(record);
+		}
+	};
 
 	const pageCdp = new CdpClient(watchTarget.webSocketDebuggerUrl);
 	await pageCdp.connect();
@@ -835,7 +1173,21 @@ async function main() {
 		}
 	}
 
-	// Install lightweight rAF + LongTask probe
+	// Optional: open Document PiP before starting measurements
+	if (args.openPip) {
+		const preDiag = await queryExtDiag();
+		if (!preDiag?.pip?.active) {
+			console.log('[soak] Opening Document PiP via trusted click on #yt-cd-btn-pip ...');
+			const clicked = await clickElementTrusted(pageCdp, '#yt-cd-btn-pip');
+			if (clicked) {
+				await sleep(1500);
+			} else {
+				console.warn('[soak] WARN: #yt-cd-btn-pip not found; continuing without auto-opening PiP.');
+			}
+		}
+	}
+
+	// Install lightweight rAF + LongTask probe (PiP-aware)
 	await pageCdp.send('Runtime.evaluate', {
 		expression: INJECT_PERF_PROBE_EXPR,
 		returnByValue: true,
@@ -843,29 +1195,38 @@ async function main() {
 
 	// Preflight diagnostic check (populates diagOrigin before live error counting begins)
 	const initialDiag = await queryExtDiag();
+	const scenarioSlug = buildScenarioSlug(initialDiag, args.scenario);
+	const outDir =
+		args.outDir ||
+		path.join(ROOT_DIR, '.output', 'soak-runs', `${scenarioSlug}-${formatTimestampForDir()}`);
+	fs.mkdirSync(outDir, { recursive: true });
+
+	const metricsPath = path.join(outDir, 'metrics.jsonl');
+	const eventsPath = path.join(outDir, 'events.jsonl');
+	const metaPath = path.join(outDir, 'meta.json');
+	const metricsStream = fs.createWriteStream(metricsPath, { flags: 'a' });
+	eventsStream = fs.createWriteStream(eventsPath, { flags: 'a' });
+	for (const ev of bufferedEvents.splice(0, bufferedEvents.length)) {
+		eventsStream.write(`${JSON.stringify(ev)}\n`);
+	}
+
 	const startedAt = Date.now();
 	runStarted = true;
 	const snapshotsCaptured = [];
 
 	console.log('========================================================================');
+	console.log(`[soak] Scenario   : ${scenarioSlug}`);
 	console.log(`[soak] Watch Page : ${watchTarget.url}`);
 	console.log(`[soak] Output Dir : ${outDir}`);
 	console.log(
-		`[soak] Plan       : ${formatDuration(args.totalSec)} total | every ${args.intervalSec}s | GC every ${args.gcEverySec}s | snapshots @ [${args.snapshotsMin.join(', ')}]m`,
+		`[soak] Plan       : ${formatDuration(args.totalSec)} total | every ${args.intervalSec}s | GC every ${args.gcEverySec}s | snapshots @ [${args.snapshotsMin.join(', ')}]m${args.perturb ? ` | perturb=${args.perturbMode}/${args.perturbEveryMin}m` : ''}`,
 	);
 	if (initialDiag) {
 		console.log(
-			`[soak] Extension  : engine=${initialDiag.engineMode} | isReplay=${initialDiag.isReplay} | source=${initialDiag.activeSource} | enabled=${initialDiag.enabled} | translate=${initialDiag.translateEnabled}`,
+			`[soak] Extension  : engine=${initialDiag.engineMode} | stream=${initialDiag.isReplay ? 'replay' : 'live'} | source=${initialDiag.activeSource} | enabled=${initialDiag.enabled} | pip=${initialDiag.pip?.active ? `${initialDiag.pip.width}x${initialDiag.pip.height}` : 'off'} | translate=${initialDiag.translateEnabled ? `${initialDiag.translateProvider ?? 'on'}/${initialDiag.translateTiming ?? '?'}` : 'off'}`,
 		);
-		if (initialDiag.isReplay !== true) {
-			console.warn(
-				'[soak] WARN: Current video does not report isReplay=true. Make sure you opened a YouTube VOD with chat replay!',
-			);
-		}
-		if (initialDiag.engineMode !== 'css') {
-			console.warn(
-				`[soak] WARN: Current renderEngine is "${initialDiag.engineMode}" (expected "css" for replay+css scenario).`,
-			);
+		if (!initialDiag.enabled) {
+			console.warn('[soak] WARN: Danmaku is currently disabled in extension settings.');
 		}
 		if (initialDiag.video?.paused) {
 			console.warn('[soak] WARN: Video is currently paused. Press Play in the test browser.');
@@ -880,6 +1241,7 @@ async function main() {
 	const meta = {
 		startedAt,
 		startedIso: new Date(startedAt).toISOString(),
+		scenario: scenarioSlug,
 		watchUrl: watchTarget.url,
 		extensionOrigin: diagOrigin,
 		config: {
@@ -889,6 +1251,8 @@ async function main() {
 			snapshotsMin: args.snapshotsMin,
 			perturb: args.perturb,
 			perturbEveryMin: args.perturbEveryMin,
+			perturbMode: args.perturbMode,
+			openPip: args.openPip,
 			loopVideo: args.loopVideo,
 		},
 		initialDiag,
@@ -914,6 +1278,9 @@ async function main() {
 	let lastOsMetrics = null;
 	let lastGcAt = startedAt;
 	let lastPerturbAt = startedAt;
+	let perturbStep = 0;
+	let lastKnownTranslate = Boolean(initialDiag?.translateEnabled);
+	let lastKnownIsReplay = initialDiag?.isReplay ?? null;
 	const pendingSnapshotMins = [...args.snapshotsMin].sort((a, b) => a - b);
 	let sampleIndex = 0;
 
@@ -921,6 +1288,7 @@ async function main() {
 		const now = Date.now();
 		const elapsedSec = (now - startedAt) / 1000;
 		const dtSec = Math.max(0.1, (now - lastSampleTs) / 1000);
+		const swStride = lastKnownTranslate ? 2 : 4;
 
 		const [perfRes, pageProbeRes, extDiag, osMetrics, swMetrics, chatMetrics] = await Promise.all([
 			pageCdp.send('Performance.getMetrics').catch(() => null),
@@ -932,10 +1300,14 @@ async function main() {
 				.catch(() => null),
 			queryExtDiag(),
 			sampleWindowsEdgeProcesses(args.port, args.profileMatch),
-			// Query SW & chatframe every 4th sample or on Post-GC to avoid waking/churning unnecessarily
-			isPostGc || sampleIndex % 4 === 0 ? queryServiceWorkerDiag() : Promise.resolve(null),
+			// Query SW more frequently when translation is active
+			isPostGc || sampleIndex % swStride === 0 ? queryServiceWorkerDiag() : Promise.resolve(null),
 			isPostGc || sampleIndex % 4 === 0 ? queryChatframeMetrics() : Promise.resolve(null),
 		]);
+		if (extDiag) {
+			lastKnownTranslate = Boolean(extDiag.translateEnabled);
+			if (typeof extDiag.isReplay === 'boolean') lastKnownIsReplay = extDiag.isReplay;
+		}
 
 		const m = metricsArrayToMap(perfRes?.metrics);
 		const prev = lastPerfMetrics;
@@ -1009,17 +1381,35 @@ async function main() {
 		const buf = extDiag?.replayBuffer;
 		const frame = record.frame;
 		const tag = afterSnapshot ? 'SNAP-GC' : isPostGc ? 'POST-GC' : 'SAMPLE ';
+		const engLabel = !eng
+			? 'Ext=?'
+			: eng.engine === 'canvas'
+				? `Canvas(act=${eng.activeCount} img=${eng.imageCacheSize ?? '?'} pend=${eng.imagePendingSize ?? '?'} scr=${eng.drawScratchLength ?? '?'} map=${eng.itemsByIdSize})`
+				: `CSS(act=${eng.activeCount} stg=${eng.stageChildCount} pool=${eng.elPoolSize} map=${eng.itemsByIdSize})`;
+		const streamLabel =
+			extDiag?.isReplay === false
+				? `Pace=${extDiag.content?.livePaceQueueLength ?? 0}`
+				: buf
+					? `Buf(${buf.timestampBuckets}b/${buf.actionCount}a)`
+					: '';
+		const pipLabel = extDiag?.pip?.active ? `PiP(${extDiag.pip.width}x${extDiag.pip.height})` : '';
+		const tlLabel =
+			extDiag?.translateEnabled && swMetrics?.diag
+				? `TL(c=${swMetrics.diag.translationCacheSize} inf=${swMetrics.diag.inflightTranslationsSize} llm=${swMetrics.diag.openai?.activeRequests ?? 0}/${swMetrics.diag.openai?.pendingCount ?? 0})`
+				: '';
 		const line = [
 			`[${formatDuration(elapsedSec)}] ${tag}`,
 			`Heap=${record.cdp.jsHeapUsedMB ?? '?'}MB`,
 			`Nodes=${record.cdp.nodes ?? '?'}`,
 			`Lsn=${record.cdp.listeners ?? '?'}`,
-			frame?.fps ? `FPS=${round(frame.fps, 1)} P95=${round(frame.p95Ms, 1)}ms` : 'FPS=?',
+			frame?.fps
+				? `FPS=${round(frame.fps, 1)} P95=${round(frame.p95Ms, 1)}ms${frame.rafSource === 'pip' ? '(pip)' : ''}`
+				: 'FPS=?',
 			frame ? `LT=${frame.longTaskCount}` : '',
-			eng
-				? `CSS(act=${eng.activeCount} stg=${eng.stageChildCount} pool=${eng.elPoolSize} map=${eng.itemsByIdSize})`
-				: 'Ext=?',
-			buf ? `Buf(${buf.timestampBuckets}b/${buf.actionCount}a)` : '',
+			engLabel,
+			streamLabel,
+			pipLabel,
+			tlLabel,
 			osWithCpu
 				? `OS(R=${osWithCpu.rendererMaxPrivateMB}MB GPU=${osWithCpu.gpuPrivateMB}MB CPU=${osWithCpu.totalCpuPct ?? '?'}%)`
 				: '',
@@ -1037,7 +1427,7 @@ async function main() {
 			console.log('[soak] VOD reached end (--loop-video enabled): restarting from t=0...');
 			await pageCdp
 				.send('Runtime.evaluate', {
-					expression: `(() => { const v = document.querySelector('#movie_player video'); if (v) { v.currentTime = 0; v.play().catch(() => {}); } })()`,
+					expression: `(() => { const v = document.querySelector('#movie_player video') || window.documentPictureInPicture?.window?.document?.querySelector('#movie_player video'); if (v) { v.currentTime = 0; v.play().catch(() => {}); } })()`,
 				})
 				.catch(() => {});
 		}
@@ -1093,14 +1483,39 @@ async function main() {
 				}
 			}
 
-			// Optional periodic replay perturbations
+			// Optional periodic perturbations (replay / resize / pip-resize / pip-toggle)
 			if (
 				args.perturb &&
 				!abortCtrl.signal.aborted &&
 				(now - lastPerturbAt) / 1000 >= args.perturbEveryMin * 60
 			) {
 				lastPerturbAt = now;
-				await runReplayPerturbation(pageCdp, logEvent);
+				const mode = args.perturbMode;
+				const step = perturbStep++;
+				if (mode === 'replay') {
+					await runReplayPerturbation(pageCdp, logEvent);
+				} else if (mode === 'resize' || mode === 'pip-resize') {
+					await runResizePerturbation(pageCdp, args.host, args.port, watchTarget.id, logEvent);
+				} else if (mode === 'pip-toggle') {
+					await runPipTogglePerturbation(pageCdp, args.host, args.port, watchTarget.id, logEvent);
+				} else if (mode === 'all') {
+					const seq = lastKnownIsReplay
+						? ['replay', 'resize', 'pip-toggle']
+						: ['resize', 'pip-toggle'];
+					const pick = seq[step % seq.length];
+					if (pick === 'replay') await runReplayPerturbation(pageCdp, logEvent);
+					else if (pick === 'resize')
+						await runResizePerturbation(pageCdp, args.host, args.port, watchTarget.id, logEvent);
+					else
+						await runPipTogglePerturbation(pageCdp, args.host, args.port, watchTarget.id, logEvent);
+				} else {
+					// auto: replay alternates replay_pause_seek & resize; live runs resize (pip_resize if in PiP, theater_toggle otherwise)
+					if (lastKnownIsReplay && step % 2 === 0) {
+						await runReplayPerturbation(pageCdp, logEvent);
+					} else {
+						await runResizePerturbation(pageCdp, args.host, args.port, watchTarget.id, logEvent);
+					}
+				}
 			}
 		}
 	} finally {
