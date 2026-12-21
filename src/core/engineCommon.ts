@@ -5,8 +5,10 @@ import { LRUCache } from './lruCache';
 export const RECT_TOLERANCE = 0.01;
 const REF_STAGE_WIDTH = 1280;
 const REF_STAGE_HEIGHT = 720;
-const MEASURE_CACHE_CAPACITY = 1024;
-const MEASURE_CACHE_MAX_LEN = 120;
+const FONT_TABLE_CAPACITY = 16;
+const OTHER_CHAR_CACHE_CAPACITY = 256;
+const COMPLEX_CACHE_CAPACITY = 256;
+const COMPLEX_CACHE_MAX_LEN = 120;
 
 let randomLaneOrder = new Int16Array(64);
 
@@ -120,10 +122,132 @@ export interface MeasuredMessage {
 	headerWidth?: number;
 }
 
+interface FontGlyphTable {
+	ascii: Float32Array;
+	cjkIdeograph: number;
+	hiragana: number;
+	katakana: number;
+	hangul: number;
+	cjkPunct: number;
+	fullwidth: number;
+	emoji: number;
+	otherChars: Map<number, number>;
+}
+
+function createFontGlyphTable(): FontGlyphTable {
+	const ascii = new Float32Array(95);
+	ascii.fill(-1);
+	return {
+		ascii,
+		cjkIdeograph: -1,
+		hiragana: -1,
+		katakana: -1,
+		hangul: -1,
+		cjkPunct: -1,
+		fullwidth: -1,
+		emoji: -1,
+		otherChars: new Map(),
+	};
+}
+
+function isComplexShapingCode(code: number): boolean {
+	// Hebrew, Arabic, Syriac, Thaana, Devanagari..Thai..Lao..Tibetan..Myanmar, Khmer
+	return (code >= 0x0590 && code <= 0x109f) || (code >= 0x1780 && code <= 0x17ff);
+}
+
+function isZeroWidthCode(code: number): boolean {
+	return (
+		code === 0x200b ||
+		code === 0x200c ||
+		code === 0x200d ||
+		code === 0xfeff ||
+		(code >= 0xfe00 && code <= 0xfe0f) ||
+		(code >= 0x0300 && code <= 0x036f)
+	);
+}
+
+function decodeSurrogateCodePoint(text: string, idx: number): { cp: number; nextIdx: number } {
+	const hi = text.charCodeAt(idx);
+	if (idx + 1 < text.length) {
+		const lo = text.charCodeAt(idx + 1);
+		if (lo >= 0xdc00 && lo <= 0xdfff) {
+			return { cp: ((hi - 0xd800) << 10) + (lo - 0xdc00) + 0x10000, nextIdx: idx + 2 };
+		}
+	}
+	return { cp: hi, nextIdx: idx + 1 };
+}
+
+function isSkinToneModifier(cp: number): boolean {
+	return cp >= 0x1f3fb && cp <= 0x1f3ff;
+}
+
+function isRegionalIndicator(cp: number): boolean {
+	return cp >= 0x1f1e6 && cp <= 0x1f1ff;
+}
+
+/**
+ * Measures danmaku text runs using a bounded per-font glyph/script table instead of
+ * passing every unique chat sentence to `CanvasRenderingContext2D.measureText()`.
+ *
+ * Chromium's CanvasTextNG (`PlainTextPainter::FrameShapeCache`) retains shaped
+ * `blink::PlainTextNode` entries per unique measured string until system memory
+ * pressure. Keeping `measureText()` calls bounded to a small finite glyph set
+ * eliminates unbounded `PlainTextNode` growth over multi-hour streams while
+ * preserving fast, accurate lane & card width estimation.
+ */
 export class TextMeasurer {
-	#cache = new LRUCache<string, number>(MEASURE_CACHE_CAPACITY);
-	#lastCtx: MeasureTextContext | null = null;
+	#fonts = new LRUCache<string, FontGlyphTable>(FONT_TABLE_CAPACITY);
+	#complexCache = new LRUCache<string, number>(COMPLEX_CACHE_CAPACITY);
+	#boundCtx: MeasureTextContext | null = null;
 	#lastFont = '';
+
+	get cacheSize(): number {
+		return this.#fonts.size + this.#complexCache.size;
+	}
+
+	#measureSample(mctx: MeasureTextContext, font: string, sample: string): number {
+		if (this.#lastFont !== font) {
+			mctx.font = font;
+			this.#lastFont = font;
+		}
+		return mctx.measureText(sample).width;
+	}
+
+	#getAsciiWidth(
+		mctx: MeasureTextContext,
+		font: string,
+		table: FontGlyphTable,
+		code: number,
+	): number {
+		const idx = code - 0x20;
+		const cached = table.ascii[idx] ?? -1;
+		if (cached >= 0) return cached;
+		const w = this.#measureSample(mctx, font, String.fromCharCode(code));
+		table.ascii[idx] = w;
+		return w;
+	}
+
+	#getEmojiWidth(mctx: MeasureTextContext, font: string, table: FontGlyphTable): number {
+		if (table.emoji < 0) {
+			table.emoji = this.#measureSample(mctx, font, '😀');
+		}
+		return table.emoji;
+	}
+
+	#measureComplexFallback(mctx: MeasureTextContext, font: string, text: string): number {
+		const cacheable = text.length <= COMPLEX_CACHE_MAX_LEN;
+		let key = '';
+		if (cacheable) {
+			key = `${font}\0${text}`;
+			const hit = this.#complexCache.get(key);
+			if (hit !== undefined) return hit;
+		}
+		const width = this.#measureSample(mctx, font, text);
+		if (cacheable) {
+			this.#complexCache.set(key, width);
+		}
+		return width;
+	}
 
 	measureRun(
 		mctx: MeasureTextContext | null,
@@ -135,27 +259,171 @@ export class TextMeasurer {
 		if (run.kind === 'emoji') {
 			return fontSize * 1.1;
 		}
+		const text = run.text;
+		if (!text) return 0;
 		if (!mctx) {
-			return run.text.length * fontSize * 0.6;
+			return text.length * fontSize * 0.6;
 		}
+		if (this.#boundCtx !== mctx) {
+			this.#fonts.clear();
+			this.#complexCache.clear();
+			this.#boundCtx = mctx;
+			this.#lastFont = '';
+		}
+
 		const font = buildFont(fontWeight, fontSize, fontFamily, run.bold, run.italic);
-		const cacheable = run.text.length <= MEASURE_CACHE_MAX_LEN;
-		let key = '';
-		if (cacheable) {
-			key = `${font}\0${run.text}`;
-			const hit = this.#cache.get(key);
-			if (hit !== undefined) return hit;
+		let table = this.#fonts.get(font);
+		if (!table) {
+			table = createFontGlyphTable();
+			this.#fonts.set(font, table);
 		}
-		if (this.#lastCtx !== mctx || this.#lastFont !== font) {
-			mctx.font = font;
-			this.#lastCtx = mctx;
-			this.#lastFont = font;
+
+		let total = 0;
+		const len = text.length;
+		let i = 0;
+		while (i < len) {
+			const code = text.charCodeAt(i);
+
+			if (code >= 0x20 && code <= 0x7e) {
+				total += this.#getAsciiWidth(mctx, font, table, code);
+				i++;
+				continue;
+			}
+			if (code === 0x09 || code === 0x0a || code === 0x0d) {
+				total += this.#getAsciiWidth(mctx, font, table, 0x20);
+				i++;
+				continue;
+			}
+			if (isZeroWidthCode(code)) {
+				i++;
+				continue;
+			}
+			if (isComplexShapingCode(code)) {
+				return this.#measureComplexFallback(mctx, font, text);
+			}
+
+			// Surrogate pairs (emojis, flags, skin-tone / ZWJ sequences, CJK Ext B+)
+			if (code >= 0xd800 && code <= 0xdbff) {
+				const { cp, nextIdx } = decodeSurrogateCodePoint(text, i);
+				i = nextIdx;
+				if (cp >= 0x20000 && cp <= 0x2ffff) {
+					if (table.cjkIdeograph < 0) {
+						table.cjkIdeograph = this.#measureSample(mctx, font, '中');
+					}
+					total += table.cjkIdeograph;
+					continue;
+				}
+				if (cp >= 0x1d400 && cp <= 0x1d7ff) {
+					total += this.#getAsciiWidth(mctx, font, table, 0x4d);
+					continue;
+				}
+				// Pair two Regional Indicator symbols into a single flag glyph
+				if (isRegionalIndicator(cp) && i < len) {
+					const nextCode = text.charCodeAt(i);
+					if (nextCode >= 0xd800 && nextCode <= 0xdbff) {
+						const second = decodeSurrogateCodePoint(text, i);
+						if (isRegionalIndicator(second.cp)) {
+							i = second.nextIdx;
+						}
+					}
+				}
+				// Consume trailing variation selectors, skin-tone modifiers, and ZWJ-joined emoji parts
+				while (i < len) {
+					const c = text.charCodeAt(i);
+					if (c >= 0xfe00 && c <= 0xfe0f) {
+						i++;
+						continue;
+					}
+					if (c >= 0xd800 && c <= 0xdbff) {
+						const mod = decodeSurrogateCodePoint(text, i);
+						if (isSkinToneModifier(mod.cp)) {
+							i = mod.nextIdx;
+							continue;
+						}
+						break;
+					}
+					if (c === 0x200d && i + 1 < len) {
+						i++;
+						const joined = text.charCodeAt(i);
+						if (joined >= 0xd800 && joined <= 0xdbff) {
+							i = decodeSurrogateCodePoint(text, i).nextIdx;
+						} else {
+							i++;
+						}
+						continue;
+					}
+					break;
+				}
+				total += this.#getEmojiWidth(mctx, font, table);
+				continue;
+			}
+
+			// Uniform full-width CJK / Kana / Hangul / fullwidth forms
+			if ((code >= 0x4e00 && code <= 0x9fff) || (code >= 0x3400 && code <= 0x4dbf)) {
+				if (table.cjkIdeograph < 0) {
+					table.cjkIdeograph = this.#measureSample(mctx, font, '中');
+				}
+				total += table.cjkIdeograph;
+				i++;
+				continue;
+			}
+			if (code >= 0x3040 && code <= 0x309f) {
+				if (table.hiragana < 0) {
+					table.hiragana = this.#measureSample(mctx, font, 'あ');
+				}
+				total += table.hiragana;
+				i++;
+				continue;
+			}
+			if (code >= 0x30a0 && code <= 0x30ff) {
+				if (table.katakana < 0) {
+					table.katakana = this.#measureSample(mctx, font, 'ア');
+				}
+				total += table.katakana;
+				i++;
+				continue;
+			}
+			if (code >= 0xac00 && code <= 0xd7af) {
+				if (table.hangul < 0) {
+					table.hangul = this.#measureSample(mctx, font, '가');
+				}
+				total += table.hangul;
+				i++;
+				continue;
+			}
+			if (code >= 0x3000 && code <= 0x303f) {
+				if (table.cjkPunct < 0) {
+					table.cjkPunct = this.#measureSample(mctx, font, '。');
+				}
+				total += table.cjkPunct;
+				i++;
+				continue;
+			}
+			if ((code >= 0xff01 && code <= 0xff60) || (code >= 0xffe0 && code <= 0xffe6)) {
+				if (table.fullwidth < 0) {
+					table.fullwidth = this.#measureSample(mctx, font, 'Ａ');
+				}
+				total += table.fullwidth;
+				i++;
+				continue;
+			}
+
+			// Other BMP characters (Cyrillic, Latin-1, Greek, symbols, halfwidth kana, etc.)
+			const cachedOther = table.otherChars.get(code);
+			if (cachedOther !== undefined) {
+				total += cachedOther;
+			} else if (table.otherChars.size < OTHER_CHAR_CACHE_CAPACITY) {
+				const w = this.#measureSample(mctx, font, String.fromCharCode(code));
+				table.otherChars.set(code, w);
+				total += w;
+			} else if (code >= 0x2600 && code <= 0x27bf) {
+				total += this.#getEmojiWidth(mctx, font, table);
+			} else {
+				total += this.#getAsciiWidth(mctx, font, table, 0x6d);
+			}
+			i++;
 		}
-		const width = mctx.measureText(run.text).width;
-		if (cacheable) {
-			this.#cache.set(key, width);
-		}
-		return width;
+		return total;
 	}
 
 	measureRuns(
@@ -237,8 +505,9 @@ export class TextMeasurer {
 	}
 
 	clear(): void {
-		this.#cache.clear();
-		this.#lastCtx = null;
+		this.#fonts.clear();
+		this.#complexCache.clear();
+		this.#boundCtx = null;
 		this.#lastFont = '';
 	}
 }
