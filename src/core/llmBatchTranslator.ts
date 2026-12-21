@@ -5,6 +5,18 @@ export interface TranslateResponse {
 	sourceLang: string;
 }
 
+export interface OpenAIBatchDiagnostics {
+	activeRequests: number;
+	pendingCount: number;
+	bucketCount: number;
+	activeTimers: number;
+	totalDispatchedBatches: number;
+	totalTranslatedItems: number;
+	totalFailedBatches: number;
+	totalEvictedItems: number;
+	totalExpiredItems: number;
+}
+
 export interface OpenAIBatchTranslatorOptions {
 	/** Maximum number of messages packed into a single LLM request. */
 	maxBatchSize?: number;
@@ -217,6 +229,11 @@ export class OpenAIBatchTranslator {
 	readonly #buckets = new Map<string, BatchBucket>();
 	#activeRequests = 0;
 	#pendingCount = 0;
+	#totalDispatchedBatches = 0;
+	#totalTranslatedItems = 0;
+	#totalFailedBatches = 0;
+	#totalEvictedItems = 0;
+	#totalExpiredItems = 0;
 
 	constructor(options: OpenAIBatchTranslatorOptions = {}) {
 		this.#maxBatchSize = Math.max(1, options.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE);
@@ -238,6 +255,24 @@ export class OpenAIBatchTranslator {
 
 	get pendingCount(): number {
 		return this.#pendingCount;
+	}
+
+	getDiagnostics(): OpenAIBatchDiagnostics {
+		let activeTimers = 0;
+		for (const bucket of this.#buckets.values()) {
+			if (bucket.timer !== null) activeTimers++;
+		}
+		return {
+			activeRequests: this.#activeRequests,
+			pendingCount: this.#pendingCount,
+			bucketCount: this.#buckets.size,
+			activeTimers,
+			totalDispatchedBatches: this.#totalDispatchedBatches,
+			totalTranslatedItems: this.#totalTranslatedItems,
+			totalFailedBatches: this.#totalFailedBatches,
+			totalEvictedItems: this.#totalEvictedItems,
+			totalExpiredItems: this.#totalExpiredItems,
+		};
 	}
 
 	translate(
@@ -388,6 +423,7 @@ export class OpenAIBatchTranslator {
 				this.#pendingCount = 0;
 				break;
 			}
+			this.#totalEvictedItems++;
 			this.#settleEntry(oldestEntry, null);
 			oldestBucket.head++;
 			this.#compactAndPruneBucket(oldestBucket);
@@ -407,6 +443,7 @@ export class OpenAIBatchTranslator {
 			}
 			if (now - entry.enqueuedAt > this.#maxQueueWaitMs) {
 				bucket.head++;
+				this.#totalExpiredItems++;
 				this.#settleEntry(entry, null);
 				continue;
 			}
@@ -430,6 +467,7 @@ export class OpenAIBatchTranslator {
 		if (batch.length === 0) return;
 
 		this.#activeRequests++;
+		this.#totalDispatchedBatches++;
 		const cfg = bucket.config;
 		void this.#executeBatch(batch, cfg).finally(() => {
 			this.#activeRequests = Math.max(0, this.#activeRequests - 1);
@@ -500,6 +538,7 @@ export class OpenAIBatchTranslator {
 			});
 
 			if (!res.ok) {
+				this.#totalFailedBatches++;
 				this.#resolveBatchNull(batch);
 				return;
 			}
@@ -509,6 +548,7 @@ export class OpenAIBatchTranslator {
 			};
 			const rawContent = json.choices?.[0]?.message?.content;
 			if (typeof rawContent !== 'string' || !rawContent.trim()) {
+				this.#totalFailedBatches++;
 				this.#resolveBatchNull(batch);
 				return;
 			}
@@ -519,9 +559,11 @@ export class OpenAIBatchTranslator {
 				if (!entry || entry.settled) continue;
 				entry.settled = true;
 				const translated = translatedList[i];
+				if (translated) this.#totalTranslatedItems++;
 				entry.resolve(translated ? { translated, sourceLang: 'auto' } : null);
 			}
 		} catch {
+			this.#totalFailedBatches++;
 			this.#resolveBatchNull(batch);
 		} finally {
 			clearTimeout(timer);

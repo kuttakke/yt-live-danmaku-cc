@@ -425,5 +425,17 @@ describe('OpenAIBatchTranslator', () => {
 		const p3 = translator.translate('c', cfg, 1);
 		await vi.advanceTimersByTimeAsync(50);
 		expect(await p3).toEqual({ translated: '恢复正常', sourceLang: 'auto' });
+
+		expect(translator.getDiagnostics()).toEqual({
+			activeRequests: 0,
+			pendingCount: 0,
+			bucketCount: 0,
+			activeTimers: 0,
+			totalDispatchedBatches: 2,
+			totalTranslatedItems: 1,
+			totalFailedBatches: 1,
+			totalEvictedItems: 0,
+			totalExpiredItems: 0,
+		});
 	});
 });

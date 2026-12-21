@@ -1677,47 +1677,69 @@ export default defineContentScript({
 
 		// Read-only diagnostic hook in the extension's isolated world (zero overhead unless queried).
 		(globalThis as Record<string, unknown>).__YTCD_DIAG__ = {
-			version: 1,
-			snapshot: () => ({
-				ts: Date.now(),
-				url: location.href,
-				videoId: activeStreamInfo?.videoId ?? null,
-				isReplay: activeStreamInfo?.isReplay ?? null,
-				engineMode,
-				activeSource,
-				enabled: configStore.current.general.enabled,
-				fetchModeReplay: configStore.current.general.fetchModeReplay,
-				fetchModeLive: configStore.current.general.fetchModeLive,
-				translateEnabled: configStore.current.translation.enabled,
-				status: latestStatus,
-				video: currentVideo
-					? {
-							currentTime: currentVideo.currentTime,
-							duration: Number.isFinite(currentVideo.duration) ? currentVideo.duration : null,
-							paused: currentVideo.paused,
-							ended: currentVideo.ended,
-							playbackRate: currentVideo.playbackRate,
-							readyState: currentVideo.readyState,
-						}
-					: null,
-				engine: engine.getDiagnostics(),
-				replayBuffer: replayBuffer.getDiagnostics(),
-				content: {
-					recentMsgIdsSize: recentMsgIds.size,
-					livePaceQueueLength: livePaceQueue.length,
-					statusListenersSize: statusListeners.size,
-					hasReplayTickTimer: replayTickTimer !== 0,
-					hasAutoWatchTimer: autoWatchTimer !== 0,
-					hasResizeObserver: resizeObserver !== null,
-					hasAutoChatObserver: autoChatObserver !== null,
-					hasAutoChatResizeObserver: autoChatResizeObserver !== null,
-					uiHostCount: document.querySelectorAll('#yt-cd-ui-host').length,
-					modalHostCount: document.querySelectorAll('#yt-cd-modal-host').length,
-					cssLayerCount: document.querySelectorAll('#yt-cd-css-layer').length,
-					canvasLayerCount: document.querySelectorAll('#yt-cd-canvas').length,
-					shadowUiChildren: mountedUiEl?.childElementCount ?? 0,
-				},
-			}),
+			version: 2,
+			snapshot: () => {
+				const pipWin = pip.window;
+				const pipDoc = pipWin && pipWin.document !== document ? pipWin.document : null;
+				const countAll = (selector: string) =>
+					document.querySelectorAll(selector).length +
+					(pipDoc ? pipDoc.querySelectorAll(selector).length : 0);
+
+				return {
+					ts: Date.now(),
+					url: location.href,
+					videoId: activeStreamInfo?.videoId ?? null,
+					isReplay: activeStreamInfo?.isReplay ?? null,
+					engineMode,
+					activeSource,
+					enabled: configStore.current.general.enabled,
+					fetchModeReplay: configStore.current.general.fetchModeReplay,
+					fetchModeLive: configStore.current.general.fetchModeLive,
+					translateEnabled: configStore.current.translation.enabled,
+					translateProvider: configStore.current.translation.provider,
+					translateTiming: configStore.current.translation.timing,
+					status: latestStatus,
+					video: currentVideo
+						? {
+								currentTime: currentVideo.currentTime,
+								duration: Number.isFinite(currentVideo.duration) ? currentVideo.duration : null,
+								paused: currentVideo.paused,
+								ended: currentVideo.ended,
+								playbackRate: currentVideo.playbackRate,
+								readyState: currentVideo.readyState,
+							}
+						: null,
+					pip: {
+						supported: pip.isSupported,
+						active: pip.isActive,
+						width: pipWin ? pipWin.innerWidth : null,
+						height: pipWin ? pipWin.innerHeight : null,
+						visibilityState: pipDoc ? pipDoc.visibilityState : null,
+						domNodes: pipDoc ? pipDoc.getElementsByTagName('*').length : null,
+						fitBtnCount: pipDoc ? pipDoc.querySelectorAll('#yt-cd-pip-fit').length : 0,
+					},
+					engine: engine.getDiagnostics(),
+					replayBuffer: replayBuffer.getDiagnostics(),
+					content: {
+						recentMsgIdsSize: recentMsgIds.size,
+						livePaceQueueLength: livePaceQueue.length,
+						hasLivePaceTimer: livePaceTimer !== 0,
+						isPlayerVisible: isPlayerVisible(),
+						documentVisibility: document.visibilityState,
+						statusListenersSize: statusListeners.size,
+						hasReplayTickTimer: replayTickTimer !== 0,
+						hasAutoWatchTimer: autoWatchTimer !== 0,
+						hasResizeObserver: resizeObserver !== null,
+						hasAutoChatObserver: autoChatObserver !== null,
+						hasAutoChatResizeObserver: autoChatResizeObserver !== null,
+						uiHostCount: countAll('#yt-cd-ui-host'),
+						modalHostCount: countAll('#yt-cd-modal-host'),
+						cssLayerCount: countAll('#yt-cd-css-layer'),
+						canvasLayerCount: countAll('#yt-cd-canvas'),
+						shadowUiChildren: mountedUiEl?.childElementCount ?? 0,
+					},
+				};
+			},
 		};
 
 		// Initial attach (with short retry if YouTube player is still hydrating)

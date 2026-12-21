@@ -348,6 +348,7 @@ export default defineBackground(() => {
 				pendingQueueLength: pendingQueue.length,
 				pendingQueueHead: pendingHead,
 				pendingQueueUnsettled: pendingUnsettled,
+				openai: openaiTranslator.getDiagnostics(),
 			};
 		},
 	};
