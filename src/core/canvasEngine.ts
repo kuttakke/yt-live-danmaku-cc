@@ -16,6 +16,7 @@ import type {
 	AddDanmakuOptions,
 	DanmakuEngine,
 	DanmakuItemHandle,
+	EngineDiagnostics,
 	EngineStats,
 } from './engineTypes';
 import { LRUCache } from './lruCache';
@@ -173,6 +174,37 @@ export class CanvasDanmakuEngine implements DanmakuEngine {
 			laneCount: this.#lanes.length,
 			isRunning: this.#rafId !== 0,
 			lastAddMs: this.#lastAddMs,
+		};
+	}
+
+	getDiagnostics(): EngineDiagnostics {
+		let laneItemsTotal = 0;
+		for (const lane of this.#lanes) {
+			laneItemsTotal += lane.size;
+		}
+		let expectedLaneSlots = 0;
+		const laneCount = this.#lanes.length;
+		for (const item of this.#items) {
+			const end = Math.min(laneCount, item.lineEnd);
+			if (end > item.lineStart) expectedLaneSlots += end - item.lineStart;
+		}
+		return {
+			engine: 'canvas',
+			activeCount: this.#items.length,
+			itemsByIdSize: this.#itemsById.size,
+			mergeIndexSize: this.#mergeIndex.size,
+			laneCount,
+			laneItemsTotal,
+			expectedLaneSlots,
+			measureCacheSize: this.#measurer.cacheSize,
+			paused: this.#paused,
+			width: this.#width,
+			height: this.#height,
+			imageCacheSize: this.#imageCache.size,
+			imagePendingSize: this.#imagePending.size,
+			drawScratchLength: this.#drawScratch.length,
+			rafRunning: this.#rafId !== 0,
+			dpr: this.#dpr,
 		};
 	}
 

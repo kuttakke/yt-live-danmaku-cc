@@ -16,6 +16,7 @@ import type {
 	AddDanmakuOptions,
 	DanmakuEngine,
 	DanmakuItemHandle,
+	EngineDiagnostics,
 	EngineStats,
 } from './engineTypes';
 
@@ -209,6 +210,36 @@ export class CssDanmakuEngine implements DanmakuEngine {
 			laneCount: this.#lanes.length,
 			isRunning: this.#items.size > 0 && !this.#paused,
 			lastAddMs: this.#lastAddMs,
+		};
+	}
+
+	getDiagnostics(): EngineDiagnostics {
+		let laneItemsTotal = 0;
+		for (const lane of this.#lanes) {
+			laneItemsTotal += lane.size;
+		}
+		let expectedLaneSlots = 0;
+		const laneCount = this.#lanes.length;
+		for (const item of this.#items) {
+			const end = Math.min(laneCount, item.lineEnd);
+			if (end > item.lineStart) expectedLaneSlots += end - item.lineStart;
+		}
+		return {
+			engine: 'css',
+			activeCount: this.#items.size,
+			itemsByIdSize: this.#itemsById.size,
+			mergeIndexSize: this.#mergeIndex.size,
+			laneCount,
+			laneItemsTotal,
+			expectedLaneSlots,
+			measureCacheSize: this.#measurer.cacheSize,
+			paused: this.#paused,
+			width: this.#width,
+			height: this.#height,
+			stageChildCount: this.#stage.children ? this.#stage.children.length : 0,
+			elPoolSize: this.#elPool.length,
+			pendingMountSize: this.#pendingMount.size,
+			pruneTimerActive: this.#pruneTimer !== null,
 		};
 	}
 

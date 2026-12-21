@@ -1675,6 +1675,51 @@ export default defineContentScript({
 			attachToPlayer(detail?.response ?? findInitialDataInPage());
 		});
 
+		// Read-only diagnostic hook in the extension's isolated world (zero overhead unless queried).
+		(globalThis as Record<string, unknown>).__YTCD_DIAG__ = {
+			version: 1,
+			snapshot: () => ({
+				ts: Date.now(),
+				url: location.href,
+				videoId: activeStreamInfo?.videoId ?? null,
+				isReplay: activeStreamInfo?.isReplay ?? null,
+				engineMode,
+				activeSource,
+				enabled: configStore.current.general.enabled,
+				fetchModeReplay: configStore.current.general.fetchModeReplay,
+				fetchModeLive: configStore.current.general.fetchModeLive,
+				translateEnabled: configStore.current.translation.enabled,
+				status: latestStatus,
+				video: currentVideo
+					? {
+							currentTime: currentVideo.currentTime,
+							duration: Number.isFinite(currentVideo.duration) ? currentVideo.duration : null,
+							paused: currentVideo.paused,
+							ended: currentVideo.ended,
+							playbackRate: currentVideo.playbackRate,
+							readyState: currentVideo.readyState,
+						}
+					: null,
+				engine: engine.getDiagnostics(),
+				replayBuffer: replayBuffer.getDiagnostics(),
+				content: {
+					recentMsgIdsSize: recentMsgIds.size,
+					livePaceQueueLength: livePaceQueue.length,
+					statusListenersSize: statusListeners.size,
+					hasReplayTickTimer: replayTickTimer !== 0,
+					hasAutoWatchTimer: autoWatchTimer !== 0,
+					hasResizeObserver: resizeObserver !== null,
+					hasAutoChatObserver: autoChatObserver !== null,
+					hasAutoChatResizeObserver: autoChatResizeObserver !== null,
+					uiHostCount: document.querySelectorAll('#yt-cd-ui-host').length,
+					modalHostCount: document.querySelectorAll('#yt-cd-modal-host').length,
+					cssLayerCount: document.querySelectorAll('#yt-cd-css-layer').length,
+					canvasLayerCount: document.querySelectorAll('#yt-cd-canvas').length,
+					shadowUiChildren: mountedUiEl?.childElementCount ?? 0,
+				},
+			}),
+		};
+
 		// Initial attach (with short retry if YouTube player is still hydrating)
 		const tryInitialAttach = (attempts = 0) => {
 			if (document.querySelector('#movie_player video')) {

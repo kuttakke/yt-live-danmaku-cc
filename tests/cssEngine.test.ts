@@ -624,4 +624,67 @@ describe('CssDanmakuEngine', () => {
 		).toBe(true);
 		expect(engine.count).toBe(4);
 	});
+
+	it('reports accurate white-box diagnostics before and after clearing', () => {
+		const now = 1000;
+		const mockDoc: NonNullable<MockElement['ownerDocument']> = {
+			createElement: (tag: string) => {
+				const el = createMockElement(tag);
+				el.ownerDocument = mockDoc;
+				return el;
+			},
+			createTextNode: (text: string) => text,
+		};
+		const container = createMockElement('div');
+		container.ownerDocument = mockDoc;
+		const cfg = structuredClone(DEFAULT_CONFIG);
+		cfg.motion.durationSec = 10;
+		cfg.motion.adaptiveScale = false;
+
+		const engine = new CssDanmakuEngine(cfg, {
+			container: container as unknown as HTMLDivElement,
+			now: () => now,
+		});
+		engine.resize(1280, 720);
+
+		expect(engine.add(makeTextMsg('d1', 'hello'))).toBe(true);
+		expect(engine.add(makeTextMsg('d2', 'world'))).toBe(true);
+		expect(
+			engine.add({
+				...makeTextMsg('sc1', 'superchat'),
+				kind: 'paid_sticker',
+				stickerUrl: 'https://example.com/s.png',
+				badgeText: '¥100',
+			}),
+		).toBe(true);
+
+		const diag = engine.getDiagnostics();
+		expect(diag.engine).toBe('css');
+		expect(diag.activeCount).toBe(3);
+		expect(diag.itemsByIdSize).toBe(3);
+		expect(diag.expectedLaneSlots).toBeGreaterThan(diag.activeCount);
+		expect(diag.laneItemsTotal).toBe(diag.expectedLaneSlots);
+		expect(diag.stageChildCount).toBe(3);
+		expect(diag.pendingMountSize).toBe(0);
+		expect(diag.width).toBe(1280);
+		expect(diag.height).toBe(720);
+		expect(diag.paused).toBe(false);
+
+		expect(engine.deleteById('d1')).toBe(true);
+		const afterDelete = engine.getDiagnostics();
+		expect(afterDelete.activeCount).toBe(2);
+		expect(afterDelete.itemsByIdSize).toBe(2);
+		expect(afterDelete.laneItemsTotal).toBe(afterDelete.expectedLaneSlots);
+		expect(afterDelete.elPoolSize).toBe(1);
+
+		engine.clear();
+		const afterClear = engine.getDiagnostics();
+		expect(afterClear.activeCount).toBe(0);
+		expect(afterClear.itemsByIdSize).toBe(0);
+		expect(afterClear.mergeIndexSize).toBe(0);
+		expect(afterClear.laneItemsTotal).toBe(0);
+		expect(afterClear.expectedLaneSlots).toBe(0);
+		expect(afterClear.elPoolSize).toBe(0);
+		expect(container.children.every((c) => typeof c !== 'string' && c.removed)).toBe(true);
+	});
 });

@@ -479,4 +479,51 @@ describe('CanvasDanmakuEngine', () => {
 		expect(mainCanvas.height).toBe(0);
 		expect(engine.add(makeTextMsg('after-destroy', 'ignored'))).toBe(false);
 	});
+
+	it('reports accurate white-box diagnostics for active items and cache sizes', () => {
+		const now = 1000;
+		const mainCanvas = makeMockCanvas();
+		const cfg = structuredClone(DEFAULT_CONFIG);
+		cfg.motion.durationSec = 10;
+		cfg.motion.adaptiveScale = false;
+
+		const engine = new CanvasDanmakuEngine(cfg, {
+			canvas: mainCanvas,
+			surfaceFactory: (w, h) => {
+				const s = makeMockCanvas();
+				s.width = w;
+				s.height = h;
+				return s;
+			},
+			now: () => now,
+		});
+		engine.resize(1280, 720, 2);
+
+		expect(engine.add(makeTextMsg('c1', 'alpha'))).toBe(true);
+		expect(
+			engine.add({
+				...makeTextMsg('sc1', 'superchat'),
+				kind: 'paid_sticker',
+				stickerUrl: 'https://example.com/s.png',
+				badgeText: '¥100',
+			}),
+		).toBe(true);
+		const diag = engine.getDiagnostics();
+		expect(diag.engine).toBe('canvas');
+		expect(diag.activeCount).toBe(2);
+		expect(diag.itemsByIdSize).toBe(2);
+		expect(diag.expectedLaneSlots).toBeGreaterThan(diag.activeCount);
+		expect(diag.laneItemsTotal).toBe(diag.expectedLaneSlots);
+		expect(diag.imageCacheSize).toBe(0);
+		expect(diag.imagePendingSize).toBe(0);
+		expect(diag.dpr).toBe(2);
+
+		engine.clear();
+		const afterClear = engine.getDiagnostics();
+		expect(afterClear.activeCount).toBe(0);
+		expect(afterClear.itemsByIdSize).toBe(0);
+		expect(afterClear.mergeIndexSize).toBe(0);
+		expect(afterClear.laneItemsTotal).toBe(0);
+		expect(afterClear.expectedLaneSlots).toBe(0);
+	});
 });

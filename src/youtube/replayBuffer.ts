@@ -45,6 +45,17 @@ export interface TimedReplayAction {
 	action: YtLiveChatAction;
 }
 
+export interface ReplayBufferDiagnostics {
+	timestampBuckets: number;
+	sortedTimesLength: number;
+	bucketKeySets: number;
+	totalDedupKeys: number;
+	actionCount: number;
+	lastOffsetMs: number;
+	minTimestampMs: number | null;
+	maxTimestampMs: number | null;
+}
+
 export class ReplayActionBuffer {
 	#map = new Map<number, YtLiveChatAction[]>();
 	#bucketKeys = new Map<number, Set<string>>();
@@ -58,6 +69,24 @@ export class ReplayActionBuffer {
 
 	get actionCount(): number {
 		return this.#totalActions;
+	}
+
+	getDiagnostics(): ReplayBufferDiagnostics {
+		let totalDedupKeys = 0;
+		for (const keys of this.#bucketKeys.values()) {
+			totalDedupKeys += keys.size;
+		}
+		const len = this.#sortedTimes.length;
+		return {
+			timestampBuckets: this.#map.size,
+			sortedTimesLength: len,
+			bucketKeySets: this.#bucketKeys.size,
+			totalDedupKeys,
+			actionCount: this.#totalActions,
+			lastOffsetMs: this.#lastOffset,
+			minTimestampMs: len > 0 ? (this.#sortedTimes[0] ?? null) : null,
+			maxTimestampMs: len > 0 ? (this.#sortedTimes[len - 1] ?? null) : null,
+		};
 	}
 
 	pushActions(rawActions: YtReplayChatItemAction[]): void {

@@ -138,4 +138,51 @@ describe('ReplayActionBuffer', () => {
 		expect(buf.actionCount).toBe(1);
 		expect(buf.getWindowActions(14000, 16000)).toHaveLength(1);
 	});
+
+	it('reports accurate diagnostics across push, consume, and clear', () => {
+		const buf = new ReplayActionBuffer();
+		expect(buf.getDiagnostics()).toEqual({
+			timestampBuckets: 0,
+			sortedTimesLength: 0,
+			bucketKeySets: 0,
+			totalDedupKeys: 0,
+			actionCount: 0,
+			lastOffsetMs: 0,
+			minTimestampMs: null,
+			maxTimestampMs: null,
+		});
+
+		buf.pushActions([
+			{
+				replayChatItemAction: {
+					videoOffsetTimeMsec: '5000',
+					actions: [{ markChatItemAsDeletedAction: { targetItemId: 'a1' } }],
+				},
+			},
+			{
+				replayChatItemAction: {
+					videoOffsetTimeMsec: '12000',
+					actions: [
+						{ markChatItemAsDeletedAction: { targetItemId: 'a2' } },
+						{ markChatItemAsDeletedAction: { targetItemId: 'a3' } },
+					],
+				},
+			},
+		]);
+
+		expect(buf.getDiagnostics()).toEqual({
+			timestampBuckets: 2,
+			sortedTimesLength: 2,
+			bucketKeySets: 2,
+			totalDedupKeys: 3,
+			actionCount: 3,
+			lastOffsetMs: 0,
+			minTimestampMs: 5000,
+			maxTimestampMs: 12000,
+		});
+
+		buf.clear();
+		expect(buf.getDiagnostics().timestampBuckets).toBe(0);
+		expect(buf.getDiagnostics().totalDedupKeys).toBe(0);
+	});
 });

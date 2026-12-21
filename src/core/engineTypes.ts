@@ -13,6 +13,29 @@ export interface EngineStats {
 	lastAddMs: number;
 }
 
+export interface EngineDiagnostics {
+	engine: 'css' | 'canvas';
+	activeCount: number;
+	itemsByIdSize: number;
+	mergeIndexSize: number;
+	laneCount: number;
+	laneItemsTotal: number;
+	expectedLaneSlots: number;
+	measureCacheSize: number;
+	paused: boolean;
+	width: number;
+	height: number;
+	stageChildCount?: number;
+	elPoolSize?: number;
+	pendingMountSize?: number;
+	pruneTimerActive?: boolean;
+	imageCacheSize?: number;
+	imagePendingSize?: number;
+	drawScratchLength?: number;
+	rafRunning?: boolean;
+	dpr?: number;
+}
+
 export interface AddDanmakuOptions {
 	/**
 	 * Pre-elapsed travel time in ms (for placing replay backfill messages
@@ -25,6 +48,7 @@ export interface DanmakuEngine {
 	readonly element: HTMLElement;
 	readonly count: number;
 	readonly stats: EngineStats;
+	getDiagnostics(): EngineDiagnostics;
 	setAddSampleCallback(cb: ((ms: number) => void) | null): void;
 	updateConfig(config: DanmakuConfig): void;
 	resize(width: number, height: number, dpr?: number): void;

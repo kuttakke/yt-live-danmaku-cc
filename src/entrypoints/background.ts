@@ -331,6 +331,27 @@ async function checkForUpdates(force = false): Promise<UpdateCheckResult> {
 }
 
 export default defineBackground(() => {
+	(globalThis as Record<string, unknown>).__YTCD_BG_DIAG__ = {
+		version: 1,
+		snapshot: () => {
+			let pendingUnsettled = 0;
+			for (let i = pendingHead; i < pendingQueue.length; i++) {
+				if (!pendingQueue[i]?.settled) pendingUnsettled++;
+			}
+			return {
+				ts: Date.now(),
+				translationCacheSize: translationCache.size,
+				inflightTranslationsSize: inflightTranslations.size,
+				tabNoncesSize: tabNonces.size,
+				pendingNoncesSize: pendingNonces.size,
+				activeTranslations,
+				pendingQueueLength: pendingQueue.length,
+				pendingQueueHead: pendingHead,
+				pendingQueueUnsettled: pendingUnsettled,
+			};
+		},
+	};
+
 	browser.tabs.onRemoved.addListener((tabId) => {
 		tabNonces.delete(tabId);
 		dropQueuedTranslationsForTab(tabId);
