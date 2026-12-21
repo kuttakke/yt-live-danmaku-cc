@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Optimized `TextMeasurer` to measure danmaku widths via a bounded per-font glyph and script class table instead of passing every unique chat sentence to `CanvasRenderingContext2D.measureText()`, preventing unbounded Chromium `CanvasTextNG` (`blink::PlainTextNode`) shaping cache growth during multi-hour streams and replays.
+
 ## [0.1.8] - 2026-12-20
 
 ### Changed
